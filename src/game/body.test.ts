@@ -31,11 +31,17 @@ describe('layoutTargets', () => {
   const body = measureBody(makePose(), ASPECT);
   const targets = layoutTargets(body, ASPECT, cfg.targets);
 
-  it('手6か所と足2か所の計8か所を置く', () => {
-    expect(targets).toHaveLength(8);
-    expect(targets.filter((t) => t.kind === 'hand')).toHaveLength(6);
-    expect(targets.filter((t) => t.kind === 'foot')).toHaveLength(2);
-    expect(targets.map((t) => t.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+  const by = (move: string) => targets.filter((t) => t.move === move);
+
+  it('手8か所（上段6・下段2）と足4か所（踏み出し2・上げる2）の計12か所を置く', () => {
+    expect(targets).toHaveLength(12);
+    expect(targets.filter((t) => t.kind === 'hand')).toHaveLength(8);
+    expect(targets.filter((t) => t.kind === 'foot')).toHaveLength(4);
+    expect(by('reach')).toHaveLength(6);
+    expect(by('squat')).toHaveLength(2);
+    expect(by('step')).toHaveLength(2);
+    expect(by('raise')).toHaveLength(2);
+    expect(targets.map((t) => t.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
   });
 
   it('左右対称に並ぶ', () => {
@@ -56,19 +62,51 @@ describe('layoutTargets', () => {
     }
   });
 
-  it('手のターゲットは肩から腕の届く距離にある', () => {
-    for (const t of targets.filter((x) => x.kind === 'hand')) {
+  it('上段の手のターゲットは肩から腕の届く距離にある', () => {
+    for (const t of by('reach')) {
       const s = t.side === 'left' ? body.leftShoulder : body.rightShoulder;
       const d = Math.hypot((t.x - s.x) * ASPECT, t.y - s.y);
       expect(d).toBeCloseTo(body.armLength * cfg.targets.handReach, 6);
     }
   });
 
-  it('足のターゲットは床の近くにあり、判定円は手より大きい', () => {
-    for (const t of targets.filter((x) => x.kind === 'foot')) {
+  it('下段の手のターゲットは、立ったまま腕を下ろしても届かない（しゃがむ必要がある）', () => {
+    for (const t of by('squat')) {
+      const s = t.side === 'left' ? body.leftShoulder : body.rightShoulder;
+      // 立ったままで手首が届く一番低い位置
+      const lowestWrist = s.y + body.armLength;
+      expect(t.y - t.handRadius).toBeGreaterThan(lowestWrist);
+      // 肩を下げれば届く横位置にある
+      expect(Math.abs(t.x - s.x) * ASPECT).toBeLessThan(body.armLength);
+      expect(t.y).toBeLessThan(body.ankleY);
+    }
+  });
+
+  it('踏み出す足のターゲットは床の近くにある', () => {
+    for (const t of by('step')) {
       expect(t.y).toBeGreaterThan(body.ankleY - body.legLength * 0.2);
       expect(t.y).toBeLessThan(body.ankleY);
-      expect(t.footRadius).toBeGreaterThan(t.handRadius);
+    }
+  });
+
+  it('上げる足のターゲットは、立っている足首では届かない高さにある', () => {
+    for (const t of by('raise')) {
+      expect(body.ankleY - t.y).toBeGreaterThan(t.footRadius);
+      expect(t.y).toBeGreaterThan(body.hipCenter.y);
+    }
+  });
+
+  it('足で取るときの判定円は手より大きい', () => {
+    for (const t of targets) expect(t.footRadius).toBeGreaterThan(t.handRadius);
+  });
+
+  it('ターゲットどうしの中心は、手の判定円が重ならない距離だけ離れている', () => {
+    for (const a of targets) {
+      for (const b of targets) {
+        if (a.id >= b.id) continue;
+        const d = Math.hypot((a.x - b.x) * ASPECT, a.y - b.y);
+        expect(d).toBeGreaterThan(a.handRadius + b.handRadius);
+      }
     }
   });
 

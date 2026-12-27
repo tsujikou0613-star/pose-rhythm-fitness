@@ -27,9 +27,16 @@ export interface BodyMeasure {
 
 export type TargetKind = 'hand' | 'foot';
 
+/**
+ * そのターゲットを取るための動き。譜面を作るときの安全制約に使う。
+ *  reach: 腕を伸ばす / squat: しゃがんで手を下げる / step: 横へ踏み出す / raise: 足を上げる
+ */
+export type TargetMove = 'reach' | 'squat' | 'step' | 'raise';
+
 export interface Target {
   id: number;
   kind: TargetKind;
+  move: TargetMove;
   /** 本人から見た左右。鏡像表示なので、画面上でも同じ側に出る */
   side: 'left' | 'right';
   /** 正規化座標での中心 */
@@ -87,10 +94,13 @@ export function averageBody(samples: readonly BodyMeasure[]): BodyMeasure {
 
 /**
  * 体格と立ち位置からターゲットを配置する（画面座標では固定しない）。
- *  - 手のターゲット：左右の肩を中心に、腕の届く円弧上へ（上寄り・斜め上・真横）
- *  - 足のターゲット：左右の床近く。横へ一歩踏み出して取る
+ *  - 手（上段）：左右の肩を中心に、腕の届く円弧上へ（上寄り・斜め上・真横）
+ *  - 手（下段）：ひざの少し上の高さ。立ったままでは届かないので、しゃがんで取る
+ *  - 足（踏み出し）：左右の床近く。横へ一歩踏み出して取る
+ *  - 足（上げる）：ひざ下の高さ。ももを上げて取る
  * 奥行きは判定できないので、前後方向の動きを使う配置はしない。
- * 番号は 右→左 の順で交互（0:右上 1:左上 2:右斜め上 3:左斜め上 4:右横 5:左横 6:右足 7:左足）。
+ * 番号は 右→左 の順で交互。
+ *   0,1:上  2,3:斜め上  4,5:横  6,7:しゃがむ  8,9:踏み出す  10,11:足を上げる
  */
 export function layoutTargets(body: BodyMeasure, aspect: number, cfg: AppConfig['targets']): Target[] {
   const targets: Target[] = [];
@@ -109,6 +119,7 @@ export function layoutTargets(body: BodyMeasure, aspect: number, cfg: AppConfig[
       targets.push({
         id: targets.length,
         kind: 'hand',
+        move: 'reach',
         side: s.side,
         x: s.shoulder.x + (s.dir * reach * Math.sin(rad)) / aspect,
         y: s.shoulder.y - reach * Math.cos(rad),
@@ -121,10 +132,37 @@ export function layoutTargets(body: BodyMeasure, aspect: number, cfg: AppConfig[
   for (const s of sides) {
     targets.push({
       id: targets.length,
+      kind: 'hand',
+      move: 'squat',
+      side: s.side,
+      x: s.shoulder.x + (s.dir * body.armLength * cfg.lowHandSide) / aspect,
+      y: body.ankleY - body.legLength * cfg.lowHandHeight,
+      handRadius,
+      footRadius,
+    });
+  }
+
+  for (const s of sides) {
+    targets.push({
+      id: targets.length,
       kind: 'foot',
+      move: 'step',
       side: s.side,
       x: body.hipCenter.x + (s.dir * body.legLength * cfg.footSide) / aspect,
       y: body.ankleY - body.legLength * cfg.footLift,
+      handRadius,
+      footRadius,
+    });
+  }
+
+  for (const s of sides) {
+    targets.push({
+      id: targets.length,
+      kind: 'foot',
+      move: 'raise',
+      side: s.side,
+      x: body.hipCenter.x + (s.dir * body.legLength * cfg.footRaiseSide) / aspect,
+      y: body.ankleY - body.legLength * cfg.footRaiseHeight,
       handRadius,
       footRadius,
     });
