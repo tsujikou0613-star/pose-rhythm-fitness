@@ -134,6 +134,7 @@ export class Judge {
       sample.limbs.forEach((limb, k) => {
         if (limb.v < minVisibility) return;
         const r = limb.kind === 'foot' ? target.footRadius : target.handRadius;
+        if (r <= 0) return; // この手足では取れないターゲット
         const p1 = { x: limb.x * this.aspect, y: limb.y };
         const before = prev?.limbs[k];
         const usePrev = prev && before && before.v >= minVisibility;

@@ -109,7 +109,7 @@ export interface AppConfig {
     handAnglesDeg: number[];
     /**
      * しゃがんで取る手のターゲット。体の中心の真下、床から（脚の長さ×この値）の高さに1つ置く。
-     * 立ったまま腕を下ろしても届かない低さにする。
+     * 足元（左右の踏み出しターゲットの間）まで下げる。足では取れない。
      */
     lowHandHeight: number;
     /** 横へ踏み出して取る足のターゲット。横位置（脚の長さ×この値、腰の中心から）と床からの高さ */
@@ -222,7 +222,7 @@ export function loadConfig(search: string): AppConfig {
     targets: {
       handReach: 0.9,
       handAnglesDeg: [8, 92],
-      lowHandHeight: 0.56,
+      lowHandHeight: 0.14,
       footSide: 0.6,
       footLift: 0.08,
       handRadius: 0.4,

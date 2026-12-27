@@ -115,8 +115,20 @@ describe('layoutTargets', () => {
     }
   });
 
-  it('足で取るときの判定円は手より大きい', () => {
-    for (const t of targets) expect(t.footRadius).toBeGreaterThan(t.handRadius);
+  it('足で取るときの判定円は手より大きい（足元のしゃがみ用だけは足で取れない）', () => {
+    for (const t of targets) {
+      if (t.move === 'squat') expect(t.footRadius).toBe(0);
+      else expect(t.footRadius).toBeGreaterThan(t.handRadius);
+    }
+  });
+
+  it('しゃがみ用の手のターゲットは、左右の踏み出しターゲットの間の足元にある', () => {
+    const t = by('squat')[0]!;
+    const steps = by('step');
+    const xs = steps.map((s) => s.x);
+    expect(t.x).toBeGreaterThan(Math.min(...xs));
+    expect(t.x).toBeLessThan(Math.max(...xs));
+    expect(Math.abs(t.y - steps[0]!.y)).toBeLessThan(body.legLength * 0.1);
   });
 
   it('立ち位置が動けばターゲットも一緒に動く', () => {

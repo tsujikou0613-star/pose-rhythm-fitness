@@ -46,7 +46,7 @@ export interface Target {
   y: number;
   /** 手で取るときの判定円の半径（映像の高さ = 1） */
   handRadius: number;
-  /** 足で取るときの判定円の半径。手より大きい */
+  /** 足で取るときの判定円の半径。手より大きい。0 なら足では取れない */
   footRadius: number;
 }
 
@@ -124,7 +124,8 @@ export function noteOrigin(body: BodyMeasure): Vec {
  * 体格と立ち位置からターゲットを配置する（画面座標では固定しない）。
  * ノーツは胴体の中心から放射状に流れるので、中心から見た方向が重ならないように広げて置く。
  *  - 手（上段）：左右の肩を中心に、腕の届く円弧上へ（上寄り・真横）
- *  - 手（下段）：体の真下、ひざの高さに1つ。立ったままでは届かないので、しゃがんで取る
+ *  - 手（下段）：体の真下の足元、左右の踏み出しターゲットの間に1つ。しゃがんで手で取る。
+ *    立っているだけの足首が入る位置なので、ここだけは足では取れない（足の判定円が 0）
  *  - 足（踏み出し）：床の近く。横へ一歩踏み出して取る
  * 数が多いと人が追いきれないので、方向のはっきり違う 7 か所に絞っている。
  * 奥行きは判定できないので、前後方向の動きを使う配置はしない。
@@ -136,7 +137,7 @@ export function layoutTargets(body: BodyMeasure, aspect: number, cfg: AppConfig[
   const handRadius = body.shoulderWidth * cfg.handRadius;
   const footRadius = body.shoulderWidth * cfg.footRadius;
   const add = (t: Pick<Target, 'kind' | 'move' | 'side' | 'x' | 'y'>) =>
-    targets.push({ ...t, id: targets.length, handRadius, footRadius });
+    targets.push({ ...t, id: targets.length, handRadius, footRadius: t.move === 'squat' ? 0 : footRadius });
   // 鏡像化前の映像では、本人の左が x の大きい側になる
   const sides = [
     { side: 'right' as const, dir: -1, shoulder: body.rightShoulder },
