@@ -20,6 +20,8 @@ const startOverlay = el<HTMLDivElement>('start');
 const startButton = el<HTMLButtonElement>('startButton');
 const startError = el<HTMLParagraphElement>('startError');
 
+el('buildId').textContent = `build ${__BUILD_ID__}`;
+
 const renderer = new StageRenderer(canvas, cfg);
 
 function setStatus(text: string): void {

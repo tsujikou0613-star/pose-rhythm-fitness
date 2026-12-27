@@ -88,6 +88,7 @@ export class DebugOverlay {
     this.lastTextAt = nowMs;
 
     const lines = [
+      `build ${__BUILD_ID__}`,
       `カメラ ${video.videoWidth}x${video.videoHeight} 画面 ${canvasW}x${canvasH} [${stats.delegate}/${stats.mode}]`,
       `認識 ${stats.detectFps.toFixed(1)}fps ${stats.avgDetectMs.toFixed(0)}ms  姿勢 ${pose ? 'あり' : 'なし'}`,
       TRACKED_POINTS.map((tp) => {
