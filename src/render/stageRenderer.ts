@@ -269,6 +269,7 @@ export class StageRenderer {
   drawTargets(targets: readonly Target[], alpha = 1): void {
     const { ctx, cfg, viewport: vp } = this;
     for (const t of targets) {
+      if (t.move === 'jump') continue; // 跳ぶノーツは位置で取らないので、円は描かない
       const p = toScreen(vp, t.x, t.y, cfg.render.mirror);
       const isFoot = t.kind === 'foot';
       const color = isFoot ? cfg.render.footGlowColor : cfg.render.handGlowColor;
@@ -312,7 +313,7 @@ export class StageRenderer {
     const dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
     for (const n of notes) {
       const t = targets[n.target];
-      if (!t || n.progress < 0) continue;
+      if (!t || n.progress < 0 || t.move === 'jump') continue;
       const p = toScreen(vp, t.x, t.y, cfg.render.mirror);
       const isFoot = t.kind === 'foot';
       const color = isFoot ? cfg.render.footGlowColor : cfg.render.handGlowColor;
@@ -425,6 +426,69 @@ export class StageRenderer {
     ctx.lineCap = 'butt';
   }
 
+  /**
+   * 跳ぶノーツを描く。体の中心から足元へ横棒が下りてきて、床の線に重なる瞬間に跳ぶ（縄とびの縄のイメージ）。
+   * 位置で取るノーツと見分けられるよう、色と形を変え、「JUMP」の文字を添える。
+   */
+  drawJumpNotes(
+    targets: readonly Target[],
+    origin: { x: number; y: number },
+    notes: readonly { target: number; progress: number }[],
+  ): void {
+    const { ctx, cfg, viewport: vp } = this;
+    const color = '#b6ff5c';
+    const dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
+    const o = toScreen(vp, origin.x, origin.y, cfg.render.mirror);
+    // 棒の幅は、左右の踏み出しターゲットの外側まで
+    let half = this.unit;
+    for (const t of targets) {
+      if (t.move !== 'step') continue;
+      const p = toScreen(vp, t.x, t.y, cfg.render.mirror);
+      half = Math.max(half, Math.abs(p.x - o.x) + t.footRadius * vp.h);
+    }
+    ctx.lineCap = 'round';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const n of notes) {
+      const t = targets[n.target];
+      if (!t || t.move !== 'jump' || n.progress < 0) continue;
+      const floor = toScreen(vp, t.x, t.y, cfg.render.mirror);
+      const k = Math.min(n.progress, 1);
+      const fade = n.progress <= 1 ? 1 : Math.max(0, 1 - (n.progress - 1) * 4);
+      const line = (y: number, w: number, width: number, alpha: number, stroke: string) => {
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = alpha * fade;
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        ctx.moveTo(floor.x - w, y);
+        ctx.lineTo(floor.x + w, y);
+        ctx.stroke();
+      };
+      // 床の線（ここに棒が重なる瞬間に跳ぶ）。近づくほど明るく
+      line(floor.y, half, 10 * dpr, 0.12 + 0.2 * k, color);
+      line(floor.y, half, 3 * dpr, 0.35 + 0.65 * k, color);
+      // 下りてくる棒。近づくほど幅が広がり、到達時に床の線とぴったり重なる
+      const y = o.y + (floor.y - o.y) * Math.min(n.progress, 1.1);
+      const w = half * (0.25 + 0.75 * k);
+      line(y, w, 14 * dpr, 0.3, color);
+      line(y, w, 5 * dpr, 0.95, '#ffffff');
+      // 文字
+      const size = Math.max(14, this.unit * 0.42);
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = fade;
+      ctx.font = `800 ${size}px system-ui, sans-serif`;
+      ctx.lineWidth = size * 0.18;
+      ctx.strokeStyle = '#05060d';
+      ctx.strokeText('JUMP', floor.x, y - size * 0.8);
+      ctx.fillStyle = color;
+      ctx.fillText('JUMP', floor.x, y - size * 0.8);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.lineCap = 'butt';
+  }
+
   /** 判定の演出（ヒットの輪と文字）。age は発生からの秒数 */
   drawEffects(
     targets: readonly Target[],
@@ -437,7 +501,7 @@ export class StageRenderer {
       const t = targets[e.target];
       if (!t || e.age < 0 || e.age > 0.7) continue;
       const p = toScreen(vp, t.x, t.y, cfg.render.mirror);
-      const r = (t.kind === 'foot' ? t.footRadius : t.handRadius) * vp.h;
+      const r = t.move === 'jump' ? this.unit * 0.45 : (t.kind === 'foot' ? t.footRadius : t.handRadius) * vp.h;
       const k = e.age / 0.7;
       const color = e.grade === 'perfect' ? '#ffe066' : e.grade === 'good' ? '#8dffb0' : '#ff6b7a';
       if (e.grade !== 'miss') {

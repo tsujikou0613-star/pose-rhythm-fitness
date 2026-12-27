@@ -83,6 +83,13 @@ export function poseForNotes(
       return;
     }
     if (Math.abs(n.time - t) > reach) return;
+    if (tg.move === 'jump') {
+      // 跳ぶ：両足首を、ジャンプとみなす高さの2倍だけ浮かせる
+      for (const ankle of [LM.LEFT_ANKLE, LM.RIGHT_ANKLE]) {
+        joints[ankle] = { ...joints[ankle]!, y: joints[ankle]!.y - tg.footRadius * 2 };
+      }
+      return;
+    }
     const left = tg.side === 'left';
     const index = tg.kind === 'foot' ? (left ? LM.LEFT_ANKLE : LM.RIGHT_ANKLE) : left ? LM.LEFT_WRIST : LM.RIGHT_WRIST;
     joints[index] = { x: tg.x, y: tg.y, v: 0.9 };

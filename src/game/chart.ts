@@ -6,7 +6,7 @@ import { TARGET_TABLE, type TargetMove } from './body';
 //
 // 譜面は「拍の情報」（TrackAnalysis）だけから作る。手作業でノーツを置く必要はない。
 //   1. 小節ごとに、曲の盛り上がりと難しさからノーツの数（リズムの型）を決める
-//   2. ノーツごとに、取る動き（腕を伸ばす／踏み出す／蹴り上げる／しゃがむ）を決める
+//   2. ノーツごとに、取る動き（腕を伸ばす／踏み出す／蹴り上げる／しゃがむ／跳ぶ）を決める
 //   3. 体に無理がかからないよう、安全制約に反する置き方は別の動きに置き換える
 
 /** 譜面の1ノーツ。JSON にそのまま保存できる形（時刻とターゲット番号） */
@@ -61,18 +61,20 @@ export interface Difficulty {
   label: string;
   /** ノーツの間隔の目安（秒）。小さいほど忙しい。BPM が違っても体感の忙しさがそろう */
   intervalSec: number;
-  /** 下半身を使うノーツ（踏み出す・蹴り上げる・しゃがむ）の割合の目安 */
+  /** 下半身を使うノーツ（踏み出す・蹴り上げる・しゃがむ・跳ぶ）の割合の目安 */
   lowerShare: number;
   /** 盛り上がる小節の頭を、両手同時のノーツにする確率 */
   doubleRate: number;
   /** 小節の頭を、スワイプ（ターゲットからターゲットへ手を動かすロングノーツ）にする確率 */
   slideRate: number;
+  /** 盛り上がる小節を、拍ごとに続けて跳ぶ区間（縄とびのような連続ジャンプ）にする確率 */
+  jumpRunRate: number;
 }
 
 export const DIFFICULTIES: Record<DifficultyId, Difficulty> = {
-  easy: { label: 'やさしい', intervalSec: 1.3, lowerShare: 0.25, doubleRate: 0, slideRate: 0.12 },
-  normal: { label: 'ふつう', intervalSec: 0.85, lowerShare: 0.3, doubleRate: 0.15, slideRate: 0.2 },
-  hard: { label: 'はげしい', intervalSec: 0.58, lowerShare: 0.35, doubleRate: 0.25, slideRate: 0.25 },
+  easy: { label: 'やさしい', intervalSec: 1.3, lowerShare: 0.3, doubleRate: 0, slideRate: 0.12, jumpRunRate: 0.08 },
+  normal: { label: 'ふつう', intervalSec: 0.85, lowerShare: 0.38, doubleRate: 0.15, slideRate: 0.2, jumpRunRate: 0.2 },
+  hard: { label: 'はげしい', intervalSec: 0.58, lowerShare: 0.42, doubleRate: 0.25, slideRate: 0.25, jumpRunRate: 0.3 },
 };
 
 /** 安全制約。時間はすべて秒 */
@@ -83,6 +85,12 @@ export interface SafetyRules {
   footRepeatSec: number;
   /** 蹴り上げのあと、次の下半身のノーツまで空ける時間（足を下ろして立て直す余裕） */
   afterKickSec: number;
+  /** 足・しゃがむノーツのあと、跳ぶノーツまで空ける時間（両足を床に戻して構える余裕） */
+  jumpAfterLowerSec: number;
+  /** 跳ぶノーツどうしの間隔（縄とびのように続けて跳べる長さ） */
+  jumpRepeatSec: number;
+  /** 跳んだあと、足・しゃがむノーツまで空ける時間（着地して立て直す余裕） */
+  afterJumpSec: number;
   /** しゃがむノーツどうしの間隔 */
   squatRepeatSec: number;
   /** しゃがんだあと、次の足のノーツまで空ける時間（立ち上がる余裕） */
@@ -99,6 +107,9 @@ export const DEFAULT_SAFETY: SafetyRules = {
   footSwitchSec: 0.9,
   footRepeatSec: 0.45,
   afterKickSec: 0.9,
+  jumpAfterLowerSec: 0.7,
+  jumpRepeatSec: 0.45,
+  afterJumpSec: 0.7,
   squatRepeatSec: 1.0,
   afterSquatSec: 0.7,
   squatAfterFootSec: 0.7,
@@ -110,6 +121,8 @@ export interface ChartOptions {
   difficulty: Difficulty;
   safety: SafetyRules;
   seed: number;
+  /** 跳ぶノーツを使うか。使わない設定（騒音や着地が気になるとき）では、足としゃがむノーツに置き換える */
+  jump: boolean;
   /** 曲の最初と最後の、ノーツを置かない時間（秒） */
   leadInSec: number;
   tailSec: number;
@@ -151,6 +164,14 @@ export function checkPlacement(
     }
     if (isLower(info.move) && p.move === 'raise' && gap < rules.afterKickSec - EPS) {
       return '蹴り上げの直後の下半身のノーツ';
+    }
+    if (info.move === 'jump') {
+      if (p.move === 'jump' && gap < rules.jumpRepeatSec - EPS) return '跳ぶノーツの間隔が短い';
+      if (isLower(p.move) && p.move !== 'jump' && gap < rules.jumpAfterLowerSec - EPS) {
+        return '足・しゃがむノーツの直後の跳ぶノーツ';
+      }
+    } else if (isLower(info.move) && p.move === 'jump' && gap < rules.afterJumpSec - EPS) {
+      return '跳んだ直後の下半身のノーツ';
     }
     if (info.move === 'squat') {
       if (p.move === 'squat' && gap < rules.squatRepeatSec - EPS) return 'しゃがむノーツの間隔が短い';
@@ -298,12 +319,37 @@ export function generateChart(analysis: TrackAnalysis, opts: ChartOptions): Char
     return true;
   };
 
-  /** 下半身のノーツを1つ選ぶ。足（踏み出す・蹴り上げる）を多め、しゃがむを少なめに */
+  /** 下半身のノーツを1つ選ぶ。足（踏み出す・蹴り上げる）と跳ぶを多め、しゃがむを少なめに */
   const pickLower = (): number => {
     const r = rng();
-    if (r < 0.22) return 8; // しゃがむ
+    if (r < 0.18) return 8; // しゃがむ
+    if (opts.jump && r < 0.46) return 9; // 跳ぶ
     footSide = 1 - footSide;
-    return (r < 0.62 ? 6 : 4) + footSide; // 踏み出す / 蹴り上げる
+    return (r < 0.76 ? 6 : 4) + footSide; // 踏み出す / 蹴り上げる
+  };
+
+  /**
+   * 連続ジャンプ：小節の残りの拍を、すべて跳ぶノーツにする。そのあいだ、ほかのノーツは出さない。
+   * 拍の間隔が短すぎる曲では、1拍おきにする。
+   */
+  const placeJumpRun = (bar: Beat[], from: Beat): boolean => {
+    const step = beatSec >= safety.jumpRepeatSec ? 1 : 2;
+    const times = bar
+      .filter((b) => b.indexInBar >= from.indexInBar && (b.indexInBar - from.indexInBar) % step === 0)
+      .map((b) => b.time)
+      .filter((t) => t <= endTime);
+    if (times.length < 2) return false;
+    const run: { time: number; target: number }[] = [];
+    for (const time of times) {
+      const n = { time, target: 9 };
+      if (checkPlacement([...flat, ...run], n, safety) !== null) return false;
+      run.push(n);
+    }
+    notes.push(...run);
+    flat.push(...run);
+    lowerCount += run.length;
+    busyUntil = run[run.length - 1]!.time;
+    return true;
   };
 
   bars.forEach((bar, barIndex) => {
@@ -336,6 +382,11 @@ export function generateChart(analysis: TrackAnalysis, opts: ChartOptions): Char
         // 小節の頭を、ときどきスワイプにする
         if (beat.indexInBar === 0 && half === 0 && time + slideSec <= endTime && rng() < diff.slideRate) {
           if (placeSlide(time)) continue;
+        }
+
+        // 盛り上がる小節を、ときどき連続ジャンプにする
+        if (opts.jump && beat.indexInBar === 0 && half === 0 && energy >= 0.65 && rng() < diff.jumpRunRate) {
+          if (placeJumpRun(bar, beat)) continue;
         }
 
         // 下半身のノーツは拍の頭、それも 1 拍目と 3 拍目に置く（リズムを取りやすい位置）

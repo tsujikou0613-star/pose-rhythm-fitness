@@ -32,8 +32,9 @@ export type TargetKind = 'hand' | 'foot';
 /**
  * そのターゲットを取るための動き。譜面を作るときの安全制約に使う。
  *  reach: 腕を伸ばす / squat: しゃがんで手を下げる / step: 横へ踏み出す / raise: 横へ蹴り上げる
+ *  jump: その場で跳ぶ（位置ではなく、両足が床から浮いたかで判定する特別なターゲット）
  */
-export type TargetMove = 'reach' | 'squat' | 'step' | 'raise';
+export type TargetMove = 'reach' | 'squat' | 'step' | 'raise' | 'jump';
 
 export interface Target {
   id: number;
@@ -41,12 +42,15 @@ export interface Target {
   move: TargetMove;
   /** 本人から見た左右。鏡像表示なので、画面上でも同じ側に出る。center は体の真下 */
   side: 'left' | 'right' | 'center';
-  /** 正規化座標での中心 */
+  /** 正規化座標での中心。jump では足元の床の位置（演出を出す場所） */
   x: number;
   y: number;
   /** 手で取るときの判定円の半径（映像の高さ = 1） */
   handRadius: number;
-  /** 足で取るときの判定円の半径。手より大きい。0 なら足では取れない */
+  /**
+   * 足で取るときの判定円の半径。手より大きい。0 なら足では取れない。
+   * jump では意味が違い、「両足首が床からこの高さ以上浮いたらジャンプ」とみなす高さ
+   */
   footRadius: number;
 }
 
@@ -112,6 +116,7 @@ export const TARGET_TABLE: readonly { move: TargetMove; side: Target['side'] }[]
   { move: 'step', side: 'right' },
   { move: 'step', side: 'left' },
   { move: 'squat', side: 'center' },
+  { move: 'jump', side: 'center' },
 ];
 
 /** ノーツが流れ出す中心（胴体の中心）。正規化座標 */
@@ -153,7 +158,7 @@ export function slidePoint(from: Vec, to: Vec, origin: Vec, k: number): Vec {
  * 数が多いと人が追いきれないので、手は方向のはっきり違う上と横だけに絞っている。
  * 奥行きは判定できないので、前後方向の動きを使う配置はしない。
  * 番号は 右→左 の順で交互。
- *   0,1:上  2,3:横  4,5:蹴り上げる  6,7:踏み出す  8:しゃがむ
+ *   0,1:上  2,3:横  4,5:蹴り上げる  6,7:踏み出す  8:しゃがむ  9:跳ぶ（円は描かない）
  */
 export function layoutTargets(body: BodyMeasure, aspect: number, cfg: AppConfig['targets']): Target[] {
   const targets: Target[] = [];
@@ -210,6 +215,18 @@ export function layoutTargets(body: BodyMeasure, aspect: number, cfg: AppConfig[
     y: body.ankleY - body.legLength * cfg.lowHandHeight,
   });
 
+  // 跳ぶ：位置で取るターゲットではないので、手の判定円は 0。足の欄には「浮いたとみなす高さ」を入れる
+  targets.push({
+    id: targets.length,
+    kind: 'foot',
+    move: 'jump',
+    side: 'center',
+    x: body.hipCenter.x,
+    y: body.ankleY,
+    handRadius: 0,
+    footRadius: body.legLength * cfg.jumpRise,
+  });
+
   return targets;
 }
 
@@ -221,6 +238,7 @@ export function targetsOverflow(
 ): { left: boolean; right: boolean; top: boolean; bottom: boolean; any: boolean } {
   const o = { left: false, right: false, top: false, bottom: false, any: false };
   for (const t of targets) {
+    if (t.move === 'jump') continue;
     const rx = t.handRadius / aspect;
     if (t.x - rx < margin) o.left = true;
     if (t.x + rx > 1 - margin) o.right = true;

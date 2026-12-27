@@ -15,6 +15,7 @@ const opts = (difficulty: DifficultyId, seed = 1): ChartOptions => ({
   difficulty: DIFFICULTIES[difficulty],
   safety: DEFAULT_SAFETY,
   seed,
+  jump: true,
   leadInSec: 3,
   tailSec: 2,
 });
@@ -130,7 +131,7 @@ describe('generateChart', () => {
       expect(ratio, d).toBeGreaterThan(DIFFICULTIES[d].lowerShare * 0.5);
       expect(ratio, d).toBeLessThan(DIFFICULTIES[d].lowerShare * 1.4);
       const moves = new Set(notes.map((n) => TARGET_TABLE[n.target]!.move));
-      expect([...moves].sort(), d).toEqual(['raise', 'reach', 'squat', 'step']);
+      expect([...moves].sort(), d).toEqual(['jump', 'raise', 'reach', 'squat', 'step']);
     }
   });
 
@@ -161,6 +162,40 @@ describe('generateChart', () => {
     };
     expect(validateChart(chart, DEFAULT_SAFETY)).not.toEqual([]);
     expect(validateChart({ notes: [chart.notes[0]!] }, DEFAULT_SAFETY)).toEqual([]);
+  });
+
+  it('跳ぶノーツ：前後に下半身のノーツを続けず、連続ジャンプは拍ごとに並ぶ', () => {
+    const at = (time: number, target: number) => ({ time, target });
+    // 足・しゃがむの直後には跳ばない。跳んだ直後に足・しゃがむを出さない
+    expect(checkPlacement([at(5, 6)], at(5.5, 9), DEFAULT_SAFETY)).not.toBeNull();
+    expect(checkPlacement([at(5, 8)], at(5.5, 9), DEFAULT_SAFETY)).not.toBeNull();
+    expect(checkPlacement([at(5, 9)], at(5.5, 6), DEFAULT_SAFETY)).not.toBeNull();
+    expect(checkPlacement([at(5, 9)], at(5.5, 8), DEFAULT_SAFETY)).not.toBeNull();
+    // 手のノーツと同時には出さない
+    expect(checkPlacement([at(5, 0)], at(5, 9), DEFAULT_SAFETY)).not.toBeNull();
+    // 続けて跳ぶのは、縄とびの速さまで
+    expect(checkPlacement([at(5, 9)], at(5.5, 9), DEFAULT_SAFETY)).toBeNull();
+    expect(checkPlacement([at(5, 9)], at(5.3, 9), DEFAULT_SAFETY)).not.toBeNull();
+
+    // 自動生成：連続ジャンプ（拍ごとに3回以上続く）が入る
+    const beat = 60 / 120;
+    const notes = generateChart(song(120, 80), opts('hard')).notes;
+    const jumps = notes.filter((n) => n.target === 9).map((n) => n.time);
+    expect(jumps.length).toBeGreaterThan(5);
+    const inRun = jumps.filter(
+      (t, i) => Math.abs((jumps[i + 1] ?? 0) - t - beat) < 1e-6 && Math.abs((jumps[i + 2] ?? 0) - t - 2 * beat) < 1e-6,
+    );
+    expect(inRun.length).toBeGreaterThan(0);
+  });
+
+  it('ジャンプなしの設定では、跳ぶノーツを出さない', () => {
+    for (const d of ['easy', 'normal', 'hard'] as const) {
+      const chart = generateChart(song(120, 60), { ...opts(d), jump: false });
+      expect(chart.notes.some((n) => n.target === 9), d).toBe(false);
+      expect(validateChart(chart, DEFAULT_SAFETY), d).toEqual([]);
+      const moves = new Set(chart.notes.map((n) => TARGET_TABLE[n.target]!.move));
+      expect([...moves].sort(), d).toEqual(['raise', 'reach', 'squat', 'step']);
+    }
   });
 
   it('裏拍に音のない曲では、裏拍にノーツを置かない', () => {

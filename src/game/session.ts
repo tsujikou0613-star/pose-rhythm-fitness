@@ -1,7 +1,8 @@
 import type { AppConfig } from '../config';
-import { TRACKED_POINTS, type PoseFrame } from '../pose/landmarks';
+import { LM, TRACKED_POINTS, type PoseFrame } from '../pose/landmarks';
 import { slidePoint, type Target, type Vec } from './body';
 import { flattenNotes, type Chart, type Note } from './chart';
+import { JumpDetector } from './jump';
 import { Judge, type Grade, type JudgeEvent, type LimbPoint } from './judge';
 import { ScoreKeeper, type ScoreSummary } from './score';
 
@@ -60,6 +61,19 @@ interface Slide {
   mids: number[];
 }
 
+/**
+ * 床の高さを決めるのにさかのぼる時間（秒）。1回のジャンプで浮いている時間（長くて 0.5 秒ほど）より長くする。
+ * 長すぎると、カメラから離れる向きにゆっくり歩いただけでジャンプとみなしてしまう
+ */
+const JUMP_FLOOR_WINDOW_SEC = 0.7;
+/**
+ * 跳ぶノーツは、位置で取るふつうのターゲットと同じ判定のしくみに乗せる。
+ * 画面の外に「ジャンプ中だけ手足が入る見えないターゲット」を置き、
+ * ジャンプ中かどうかを表す仮の点を、そこ（JUMP_ON）か離れた場所（JUMP_OFF）に置く。
+ */
+const JUMP_ON = { x: -10, y: -10 };
+const JUMP_OFF = { x: -20, y: -10 };
+
 export class PlaySession {
   readonly score: ScoreKeeper;
   readonly effects: HitEffect[] = [];
@@ -73,6 +87,7 @@ export class PlaySession {
   private readonly slideOfTail = new Map<number, Slide>();
   /** 玉に合わせて通れた通過点 */
   private readonly passedMids = new Set<number>();
+  private readonly jump: JumpDetector | null = null;
   private lastPoseTimeMs = -1;
   private lastSampleTime = -Infinity;
   /** これより前のノーツは描く必要がない */
@@ -88,6 +103,12 @@ export class PlaySession {
   ) {
     // スワイプの通過点は、道筋の上に置いた「見えないターゲット」として判定にかける
     const judgeTargets: Target[] = [...targets];
+    const jumpIndex = targets.findIndex((t) => t.move === 'jump');
+    const jumpTarget = targets[jumpIndex];
+    if (jumpTarget) {
+      this.jump = new JumpDetector(jumpTarget.footRadius, JUMP_FLOOR_WINDOW_SEC);
+      judgeTargets[jumpIndex] = { ...jumpTarget, ...JUMP_ON, handRadius: 0.01, footRadius: 0 };
+    }
     const notes: JudgeNote[] = flattenNotes(chart.notes);
     chart.notes.forEach((note, source) => {
       if (note.slideTo === undefined || note.slideSec === undefined) return;
@@ -135,6 +156,14 @@ export class PlaySession {
       const j = pose.joints[tp.index];
       return { kind: tp.kind, x: j?.x ?? 0, y: j?.y ?? 0, v: j?.v ?? 0 };
     });
+    if (this.jump) {
+      const left = pose.joints[LM.LEFT_ANKLE];
+      const right = pose.joints[LM.RIGHT_ANKLE];
+      const min = this.cfg.judge.minVisibility;
+      const visible = !!left && !!right && left.v >= min && right.v >= min;
+      const airborne = this.jump.feed(captureSongTime, left?.y ?? 0, right?.y ?? 0, visible);
+      limbs.push({ kind: 'hand', ...(airborne ? JUMP_ON : JUMP_OFF), v: 1 });
+    }
     this.lastSampleTime = captureSongTime;
     this.record(this.judge.feed({ time: captureSongTime, limbs }), captureSongTime);
   }

@@ -87,16 +87,19 @@ optTracking.value = isTrackingPreset(savedTracking) ? savedTracking : cfg.tracki
 // 遊び方の設定（難しさ・テンポ・判定タイミング）。端末に保存する
 const optDifficulty = el<HTMLSelectElement>('optDifficulty');
 const optBpm = el<HTMLSelectElement>('optBpm');
+const optJump = el<HTMLSelectElement>('optJump');
 const optOffset = el<HTMLInputElement>('optOffset');
 const optOffsetValue = el<HTMLOutputElement>('optOffsetValue');
 const DIFFICULTY_KEY = 'prf.difficulty';
 const BPM_KEY = 'prf.bpm';
+const JUMP_KEY = 'prf.jump';
 const OFFSET_KEY = 'prf.offset';
 
 for (const [value, d] of Object.entries(DIFFICULTIES)) optDifficulty.add(new Option(d.label, value));
 for (const bpm of [90, 100, 110, 120, 130, 140, 150]) optBpm.add(new Option(`${bpm} BPM`, String(bpm)));
 const savedDifficulty = readText(DIFFICULTY_KEY);
 optDifficulty.value = savedDifficulty && savedDifficulty in DIFFICULTIES ? savedDifficulty : cfg.chart.difficulty;
+optJump.value = (readText(JUMP_KEY) ?? (cfg.chart.jump ? 'on' : 'off')) === 'off' ? 'off' : 'on';
 const savedBpm = Number(readText(BPM_KEY));
 optBpm.value = String([...optBpm.options].some((o) => Number(o.value) === savedBpm) ? savedBpm : cfg.bpm);
 const savedOffset = Number(readText(OFFSET_KEY) ?? NaN);
@@ -130,9 +133,11 @@ function selectedSource(): { key: string; source: TrackSource } {
 function applyPlaySettings(): void {
   cfg.chart.difficulty = optDifficulty.value as DifficultyId;
   cfg.bpm = Number(optBpm.value);
+  cfg.chart.jump = optJump.value !== 'off';
   cfg.judgeOffsetMs = Number(optOffset.value);
   writeText(DIFFICULTY_KEY, cfg.chart.difficulty);
   writeText(BPM_KEY, String(cfg.bpm));
+  writeText(JUMP_KEY, cfg.chart.jump ? 'on' : 'off');
   writeText(OFFSET_KEY, String(cfg.judgeOffsetMs));
 }
 
@@ -283,6 +288,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
       difficulty: DIFFICULTIES[cfg.chart.difficulty],
       safety: cfg.chart.safety,
       seed: hashString(`${track.title}/${cfg.chart.difficulty}`),
+      jump: cfg.chart.jump,
       leadInSec: cfg.chart.leadInSec,
       tailSec: cfg.chart.tailSec,
     }).create(track.analysis);
@@ -467,7 +473,9 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
           renderer.drawBeatPulse(origin, (songNow - beat.time) / (nextBeat.time - beat.time), beat.indexInBar === 0);
         }
         renderer.drawSlides(calib.targets, origin, session.visibleSlides(songNow));
-        renderer.drawNotes(calib.targets, origin, session.visibleNotes(songNow));
+        const visible = session.visibleNotes(songNow);
+        renderer.drawNotes(calib.targets, origin, visible);
+        renderer.drawJumpNotes(calib.targets, origin, visible);
         renderer.drawEffects(
           calib.targets,
           session.effects.map((e) => ({ target: e.target, grade: e.grade, age: songNow - e.at })),

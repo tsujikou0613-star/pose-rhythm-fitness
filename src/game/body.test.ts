@@ -36,13 +36,14 @@ describe('layoutTargets', () => {
   const angle = (t: { x: number; y: number }) =>
     (Math.atan2((t.x - origin.x) * ASPECT, -(t.y - origin.y)) * 180) / Math.PI;
 
-  it('手5か所（上段4・下段1）と足4か所（蹴り上げ2・踏み出し2）の計9か所を置く', () => {
-    expect(targets).toHaveLength(9);
+  it('手5か所（上段4・下段1）、足4か所（蹴り上げ2・踏み出し2）、跳ぶ用1つの計10個を置く', () => {
+    expect(targets).toHaveLength(10);
+    expect(by('jump')).toHaveLength(1);
     expect(by('reach')).toHaveLength(4);
     expect(by('squat')).toHaveLength(1);
     expect(by('raise')).toHaveLength(2);
     expect(by('step')).toHaveLength(2);
-    expect(targets.map((t) => t.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(targets.map((t) => t.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
   });
 
   it('TARGET_TABLE（譜面生成が使う表）と実際の配置が一致する', () => {
@@ -71,7 +72,7 @@ describe('layoutTargets', () => {
   it('中心から見た方向が、どの2つのターゲットも 15 度以上離れている（ノーツの向きで見分けられる）', () => {
     for (const a of targets) {
       for (const b of targets) {
-        if (a.id >= b.id) continue;
+        if (a.id >= b.id || a.move === 'jump' || b.move === 'jump') continue;
         let d = Math.abs(angle(a) - angle(b));
         if (d > 180) d = 360 - d;
         expect(d, `${a.id}(${a.move}) と ${b.id}(${b.move})`).toBeGreaterThan(15);
@@ -112,7 +113,7 @@ describe('layoutTargets', () => {
 
   it('足のターゲットは、立っているだけの足首では入らない', () => {
     const ankleX = [body.leftHip.x, body.rightHip.x];
-    for (const t of targets.filter((x) => x.kind === 'foot')) {
+    for (const t of targets.filter((x) => x.kind === 'foot' && x.move !== 'jump')) {
       for (const x of ankleX) {
         const d = Math.hypot((t.x - x) * ASPECT, t.y - body.ankleY);
         expect(d).toBeGreaterThan(t.footRadius);
@@ -129,6 +130,7 @@ describe('layoutTargets', () => {
 
   it('足で取るときの判定円は手より大きい（足元のしゃがみ用だけは足で取れない）', () => {
     for (const t of targets) {
+      if (t.move === 'jump') continue; // 跳ぶ用は位置で取らない（footRadius は浮いたとみなす高さ）
       if (t.move === 'squat') expect(t.footRadius).toBe(0);
       else expect(t.footRadius).toBeGreaterThan(t.handRadius);
     }

@@ -121,6 +121,8 @@ export interface AppConfig {
      */
     footRaiseDeg: number;
     footRaiseReach: number;
+    /** 両足首が床からこの高さ（脚の長さ×この値）以上浮いたら、ジャンプとみなす */
+    jumpRise: number;
     /** 判定円の半径（肩幅×この値）。足は手より大きくする */
     handRadius: number;
     footRadius: number;
@@ -133,6 +135,8 @@ export interface AppConfig {
   hitSoundVolume: number;
   chart: {
     difficulty: DifficultyId;
+    /** 跳ぶノーツを使うか */
+    jump: boolean;
     /** 曲の最初と最後の、ノーツを置かない時間（秒） */
     leadInSec: number;
     tailSec: number;
@@ -233,6 +237,7 @@ export function loadConfig(search: string): AppConfig {
       footLift: 0.08,
       footRaiseDeg: 55,
       footRaiseReach: 0.95,
+      jumpRise: 0.06,
       handRadius: 0.4,
       footRadius: 0.65,
     },
@@ -252,12 +257,16 @@ export function loadConfig(search: string): AppConfig {
     hitSoundVolume: 0.35,
     chart: {
       difficulty: 'normal',
+      jump: true,
       leadInSec: 4,
       tailSec: 2,
       safety: {
         footSwitchSec: 0.9,
         footRepeatSec: 0.45,
         afterKickSec: 0.9,
+        jumpAfterLowerSec: 0.7,
+        jumpRepeatSec: 0.45,
+        afterJumpSec: 0.7,
         squatRepeatSec: 1.0,
         afterSquatSec: 0.7,
         squatAfterFootSec: 0.7,

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderBeat } from '../audio/beatSynth';
 import { loadConfig } from '../config';
-import type { PoseFrame } from '../pose/landmarks';
+import { LM, type PoseFrame } from '../pose/landmarks';
 import { layoutTargets, measureBody, noteOrigin } from './body';
 import { DIFFICULTIES, flattenNotes, generateChart, type Chart } from './chart';
 import { PlaySession } from './session';
@@ -19,6 +19,7 @@ function chartOf(difficulty: 'easy' | 'normal' | 'hard'): Chart {
     difficulty: DIFFICULTIES[difficulty],
     safety: cfg.chart.safety,
     seed: 3,
+    jump: true,
     leadInSec: cfg.chart.leadInSec,
     tailSec: cfg.chart.tailSec,
   });
@@ -83,7 +84,8 @@ describe('PlaySession（譜面・判定・スコアの通し）', () => {
     const good = play(chart, 30, 0.05, 0.3).summary();
     // スワイプの終点は、動いている手が輪に入った時点で取れるので、遅れが小さく出ることがある
     expect(good.miss).toBe(0);
-    expect(good.good).toBeGreaterThan(good.total * 0.85);
+    // 連続ジャンプも、遅れて跳んだ1つ前のジャンプが次の拍に近くなることがある
+    expect(good.good).toBeGreaterThan(good.total * 0.7);
     expect(good.meanErrorSec).toBeGreaterThan(0.1);
     const miss = play(chart, 30, 0.05, 0.6).summary();
     expect(miss.miss).toBeGreaterThan(miss.total * 0.8);
@@ -163,6 +165,56 @@ describe('PlaySession（譜面・判定・スコアの通し）', () => {
     expect(s.visibleNotes(1.5).map((n) => n.target)).toEqual([2]);
     s.update(10);
     expect(s.visibleSlides(10)).toHaveLength(0);
+  });
+
+  it('跳ぶノーツは、両足が浮いたときだけ取れる', () => {
+    const chart: Chart = { notes: [{ time: 2, target: 9 }] };
+    const jumpRise = targets[9]!.footRadius;
+    const run = (lift: (t: number) => [number, number]) => {
+      const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
+      for (let now = 0; now < 4; now += 1 / 30) {
+        const joints = makePose();
+        const [l, r] = lift(now);
+        joints[LM.LEFT_ANKLE]!.y -= l;
+        joints[LM.RIGHT_ANKLE]!.y -= r;
+        s.feedPose({ joints, timeMs: now * 1000 }, now);
+        s.update(now);
+      }
+      return s.summary();
+    };
+    const air = (t: number) => (Math.abs(t - 2) < 0.15 ? jumpRise * 2 : 0);
+    // 両足で跳ぶ
+    expect(run((t) => [air(t), air(t)]).perfect).toBe(1);
+    // 片足だけ上げる（蹴り上げ・踏み出し）
+    expect(run((t) => [air(t), 0]).miss).toBe(1);
+    // 立ったまま
+    expect(run(() => [0, 0]).miss).toBe(1);
+    // 浮き方が足りない
+    expect(run((t) => [air(t) * 0.2, air(t) * 0.2]).miss).toBe(1);
+    // 手を足元に下ろしても取れない
+    const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
+    for (let now = 0; now < 4; now += 1 / 30) {
+      const joints = makePose();
+      joints[LM.LEFT_WRIST] = { x: targets[9]!.x, y: targets[9]!.y, v: 0.9 };
+      s.feedPose({ joints, timeMs: now * 1000 }, now);
+      s.update(now);
+    }
+    expect(s.summary().miss).toBe(1);
+  });
+
+  it('立ち位置が前後にずれて床の高さが変わっても、跳んでいないのに取れたりしない', () => {
+    const chart: Chart = { notes: [{ time: 2, target: 9 }] };
+    const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
+    for (let now = 0; now < 4; now += 1 / 30) {
+      const joints = makePose();
+      // 4秒かけてゆっくり、足首が画面の上へずれていく（カメラから離れていく）
+      const drift = targets[9]!.footRadius * 3 * (now / 4);
+      joints[LM.LEFT_ANKLE]!.y -= drift;
+      joints[LM.RIGHT_ANKLE]!.y -= drift;
+      s.feedPose({ joints, timeMs: now * 1000 }, now);
+      s.update(now);
+    }
+    expect(s.summary().miss).toBe(1);
   });
 
   it('動かなければ全部 MISS で、スコアは 0', () => {
