@@ -16,6 +16,8 @@ export interface AppConfig {
     modelPath: string;
     wasmPath: string;
     delegate: Delegate;
+    /** 認識を Web Worker で実行する（描画を止めない）。false ならメインスレッド */
+    useWorker: boolean;
     /** 姿勢認識の最大呼び出し頻度。描画ループ（rAF）とは独立に制限する */
     maxDetectFps: number;
     minPoseDetectionConfidence: number;
@@ -76,6 +78,7 @@ export function loadConfig(search: string): AppConfig {
       modelPath: 'models/pose_landmarker_lite.task',
       wasmPath: 'mediapipe/wasm',
       delegate,
+      useWorker: p.get('worker') !== '0',
       maxDetectFps: num(p, 'fps', 30),
       minPoseDetectionConfidence: 0.5,
       minPosePresenceConfidence: 0.5,

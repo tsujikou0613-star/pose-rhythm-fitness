@@ -5,6 +5,9 @@ import { defineConfig } from 'vitest/config';
 // ローカル開発では "/" になる。
 export default defineConfig({
   base: process.env.BASE_PATH ?? '/',
+  worker: {
+    format: 'es',
+  },
   build: {
     target: 'es2022',
   },

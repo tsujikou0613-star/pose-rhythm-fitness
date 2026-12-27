@@ -79,6 +79,7 @@ URL パラメータで切り替えます。複数指定は `&` でつなぎま�
 | `fps` | 姿勢認識の最大頻度（回/秒） | 30 |
 | `delegate=cpu` | 認識を CPU で実行（既定は GPU。GPU 初期化に失敗すると自動で CPU） | gpu |
 | `dpr` | 描画解像度の上限（devicePixelRatio の上限） | 1.5 |
+| `worker=0` | 認識をメインスレッドで実行（既定は Web Worker。比較・切り分け用） | worker |
 | `fit=cover` | 映像範囲を画面いっぱいに拡大（左右が切れる） | contain |
 
 デバッグ表示の見方：
@@ -93,6 +94,7 @@ URL パラメータで切り替えます。複数指定は `&` でつなぎま�
 | 認識 | 姿勢認識の実行頻度（fps）。目標は 25 以上 |
 | ｶﾒﾗ | カメラから実際に届いたフレーム数（fps）。認識はこれを超えられない |
 | 認識ms | 認識1回あたりの平均時間 |
+| 遅延ms | カメラのフレームを取り出してから認識結果が届くまでの時間 |
 | 最長ms | その区間で最も長かった1フレーム |
 | 検出% | 認識のうち体を検出できた割合 |
 
@@ -109,7 +111,10 @@ src/
   config.ts               調整値（1か所に集約）と URL パラメータ
   camera.ts               フロントカメラの起動
   pose/
-    poseTracker.ts        MediaPipe Pose Landmarker の呼び出し（頻度制限つき）
+    poseTracker.ts        認識の開始タイミングの制御、結果の平滑化
+    poseWorker.ts         認識を実行する Web Worker
+    poseEngine.ts         MediaPipe Pose Landmarker の生成と呼び出し
+    workerProtocol.ts     Worker とのメッセージの型
     smoother.ts           関節点の平滑化
     oneEuro.ts            One Euro フィルタ（単体テストあり）
     landmarks.ts          関節点の番号と型
@@ -127,8 +132,10 @@ public/
 - モデルと wasm は同梱しているため、実行時に外部CDNへアクセスしません。
 - `@mediapipe/tasks-vision` のバージョンを上げるときは、`npm run sync-assets` を実行して
   `public/mediapipe/wasm/` も一緒にコミットしてください（パッケージと wasm のバージョンは揃える必要があります）。
-- 姿勢認識は同期処理で画面描画を止めるため、描画ループ（requestAnimationFrame）から毎フレーム呼びつつ、
-  「新しいカメラフレームがある」かつ「頻度上限内」のときだけ実行します。
+- 姿勢認識は1回数十msかかる同期処理で、メインスレッドで呼ぶと画面描画が止まります。
+  そのため Web Worker で実行し、描画ループ（requestAnimationFrame）とは独立させています。
+  認識を始めるのは「前の認識が終わっている」「新しいカメラフレームがある」「頻度上限内」をすべて満たすときだけです。
+  Worker を使えない環境では自動でメインスレッド実行に切り替わります。
 
 ## 開発ロードマップ
 

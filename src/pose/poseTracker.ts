@@ -1,10 +1,13 @@
-import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
 import type { AppConfig, Delegate } from '../config';
-import type { Joint, PoseFrame } from './landmarks';
+import { LANDMARK_COUNT, type Joint, type PoseFrame } from './landmarks';
+import { createEngine, type EngineInit, type PoseEngine } from './poseEngine';
 import { PoseSmoother } from './smoother';
+import type { FromWorker, ToWorker } from './workerProtocol';
 
 export interface TrackerStats {
   delegate: Delegate;
+  /** 認識を実行している場所 */
+  mode: 'worker' | 'main';
   /** 直近の認識1回にかかった時間(ms) */
   lastDetectMs: number;
   /** 認識時間の移動平均(ms) */
@@ -14,83 +17,164 @@ export interface TrackerStats {
   /** 以下は起動からの累計（デバッグ表示の区間集計用） */
   detectCount: number;
   detectMsTotal: number;
+  /** カメラフレームを取り出してから結果を受け取るまでの時間(ms)の累計 */
+  latencyMsTotal: number;
   /** 体を検出できた認識の回数 */
   foundCount: number;
 }
 
-/**
- * 初回の認識はシェーダーの準備などで数秒かかることがある。
- * 開始前の「準備中」のうちに空の画像で1回実行して済ませておく。
- */
-function warmUp(landmarker: PoseLandmarker): void {
-  const blank = document.createElement('canvas');
-  blank.width = blank.height = 256;
-  blank.getContext('2d')?.fillRect(0, 0, 256, 256);
-  landmarker.detectForVideo(blank, 1);
+/** 認識の実行方法。submit は「認識中かどうか」を busy で示し、終わったら onResult を呼ぶ */
+interface Backend {
+  readonly delegate: Delegate;
+  readonly mode: 'worker' | 'main';
+  busy: boolean;
+  submit(video: HTMLVideoElement, captureMs: number): void;
+  onResult: (data: Float32Array | null, captureMs: number, detectMs: number) => void;
+}
+
+const WORKER_INIT_TIMEOUT_MS = 30000;
+
+function createWorkerBackend(init: EngineInit): Promise<Backend> {
+  return new Promise<Backend>((resolve, reject) => {
+    const worker = new Worker(new URL('./poseWorker.ts', import.meta.url), { type: 'module' });
+    const post = (msg: ToWorker, transfer: Transferable[] = []) => worker.postMessage(msg, transfer);
+    const pending = new Map<number, number>();
+    let nextId = 1;
+    let backend: Backend | null = null;
+
+    const fail = (message: string) => {
+      worker.terminate();
+      reject(new Error(message));
+    };
+    const timer = setTimeout(() => fail('Worker の初期化がタイムアウトしました'), WORKER_INIT_TIMEOUT_MS);
+
+    worker.onerror = (ev) => {
+      clearTimeout(timer);
+      if (backend) {
+        console.error('姿勢認識 Worker でエラー', ev.message);
+        backend.busy = false;
+      } else {
+        fail(ev.message || 'Worker を起動できません');
+      }
+    };
+
+    worker.onmessage = (ev: MessageEvent<FromWorker>) => {
+      const msg = ev.data;
+      if (msg.type === 'error') {
+        clearTimeout(timer);
+        fail(msg.message);
+      } else if (msg.type === 'ready') {
+        clearTimeout(timer);
+        const b: Backend = {
+          delegate: msg.delegate,
+          mode: 'worker',
+          busy: false,
+          onResult: () => {},
+          submit(video, captureMs) {
+            b.busy = true;
+            const id = nextId++;
+            pending.set(id, captureMs);
+            // フレームを取り出して Worker へ渡す（コピーではなく所有権の移動）
+            createImageBitmap(video).then(
+              (bitmap) => post({ type: 'frame', id, bitmap }, [bitmap]),
+              () => {
+                pending.delete(id);
+                b.busy = false;
+              },
+            );
+          },
+        };
+        backend = b;
+        resolve(b);
+      } else if (backend) {
+        const captureMs = pending.get(msg.id);
+        pending.delete(msg.id);
+        backend.busy = false;
+        if (captureMs !== undefined) backend.onResult(msg.data, captureMs, msg.detectMs);
+      }
+    };
+
+    post({ type: 'init', init });
+  });
+}
+
+function createMainBackend(engine: PoseEngine): Backend {
+  const b: Backend = {
+    delegate: engine.delegate,
+    mode: 'main',
+    busy: false,
+    onResult: () => {},
+    submit(video, captureMs) {
+      const t0 = performance.now();
+      const data = engine.detect(video, t0);
+      b.onResult(data, captureMs, performance.now() - t0);
+    },
+  };
+  return b;
 }
 
 /**
- * 姿勢認識。detectForVideo は同期処理でメインスレッドを止めるため、
- * 描画ループから毎フレーム update() を呼び、次の両方を満たすときだけ認識する。
+ * 姿勢認識。認識は1回数十msかかる同期処理なので、Web Worker で実行して描画を止めない
+ * （Worker が使えない環境ではメインスレッドで実行する）。
+ * 描画ループから毎フレーム update() を呼び、次のすべてを満たすときだけ認識を始める。
+ *  - 前の認識が終わっている
  *  - カメラの新しいフレームが届いている
- *  - 前回の認識から 1/maxDetectFps 秒以上たっている
+ *  - 前回の開始から 1/maxDetectFps 秒以上たっている
  */
 export class PoseTracker {
   readonly stats: TrackerStats;
   private latest: PoseFrame | null = null;
   private lastVideoTime = -1;
-  private lastDetectAt = -Infinity;
-  private lastTimestamp = 1;
+  private lastSubmitAt = -Infinity;
   private countWindowStart = 0;
   private countInWindow = 0;
   private readonly smoother: PoseSmoother;
 
   private constructor(
-    private readonly landmarker: PoseLandmarker,
+    private readonly backend: Backend,
     private readonly cfg: AppConfig,
-    delegate: Delegate,
   ) {
     this.smoother = new PoseSmoother(cfg.smoothing);
     this.stats = {
-      delegate,
+      delegate: backend.delegate,
+      mode: backend.mode,
       lastDetectMs: 0,
       avgDetectMs: 0,
       detectFps: 0,
       detectCount: 0,
       detectMsTotal: 0,
+      latencyMsTotal: 0,
       foundCount: 0,
     };
+    backend.onResult = (data, captureMs, detectMs) => this.handleResult(data, captureMs, detectMs);
   }
 
   static async create(cfg: AppConfig): Promise<PoseTracker> {
-    const base = import.meta.env.BASE_URL;
-    // wasm とモデルはリポジトリ同梱のものを同一オリジンから読む（外部CDNに依存しない）
-    const fileset = await FilesetResolver.forVisionTasks(base + cfg.pose.wasmPath);
+    const base = new URL(import.meta.env.BASE_URL, location.href);
+    const init: EngineInit = {
+      wasmUrl: new URL(cfg.pose.wasmPath, base).href,
+      modelUrl: new URL(cfg.pose.modelPath, base).href,
+      delegate: cfg.pose.delegate,
+      useModule: false,
+      minPoseDetectionConfidence: cfg.pose.minPoseDetectionConfidence,
+      minPosePresenceConfidence: cfg.pose.minPosePresenceConfidence,
+      minTrackingConfidence: cfg.pose.minTrackingConfidence,
+    };
 
-    const make = (delegate: Delegate) =>
-      PoseLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: base + cfg.pose.modelPath, delegate },
-        runningMode: 'VIDEO',
-        numPoses: 1,
-        minPoseDetectionConfidence: cfg.pose.minPoseDetectionConfidence,
-        minPosePresenceConfidence: cfg.pose.minPosePresenceConfidence,
-        minTrackingConfidence: cfg.pose.minTrackingConfidence,
-        outputSegmentationMasks: false,
-      });
+    const canUseWorker =
+      cfg.pose.useWorker &&
+      typeof Worker !== 'undefined' &&
+      typeof OffscreenCanvas !== 'undefined' &&
+      typeof createImageBitmap !== 'undefined';
 
-    let landmarker: PoseLandmarker;
-    let delegate = cfg.pose.delegate;
-    try {
-      landmarker = await make(delegate);
-      warmUp(landmarker);
-    } catch (err) {
-      if (delegate !== 'GPU') throw err;
-      console.warn('GPU での初期化に失敗したため CPU に切り替えます', err);
-      delegate = 'CPU';
-      landmarker = await make(delegate);
-      warmUp(landmarker);
+    if (canUseWorker) {
+      try {
+        return new PoseTracker(await createWorkerBackend({ ...init, useModule: true }), cfg);
+      } catch (err) {
+        console.warn('Worker での姿勢認識を開始できないため、メインスレッドで実行します', err);
+      }
     }
-    return new PoseTracker(landmarker, cfg, delegate);
+    return new PoseTracker(createMainBackend(await createEngine(init)), cfg);
   }
 
   /** 見失っていなければ最新の（平滑化済みの）姿勢を返す */
@@ -100,50 +184,51 @@ export class PoseTracker {
     return this.latest;
   }
 
-  /** 描画ループから毎フレーム呼ぶ。認識を実行したら true */
+  /** 描画ループから毎フレーム呼ぶ。認識を始めたら true */
   update(video: HTMLVideoElement, nowMs: number): boolean {
+    if (this.backend.busy) return false;
     if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return false;
     if (video.currentTime === this.lastVideoTime) return false;
     const minInterval = 1000 / this.cfg.pose.maxDetectFps;
     // rAF の周期ゆらぎで1フレーム余計に待たないよう、少しだけ余裕を持たせる
-    if (nowMs - this.lastDetectAt < minInterval - 3) return false;
+    if (nowMs - this.lastSubmitAt < minInterval - 3) return false;
 
     this.lastVideoTime = video.currentTime;
-    this.lastDetectAt = nowMs;
+    this.lastSubmitAt = nowMs;
+    this.backend.submit(video, nowMs);
+    return true;
+  }
 
-    // タイムスタンプは単調増加でなければならない
-    const ts = Math.max(nowMs, this.lastTimestamp + 1);
-    this.lastTimestamp = ts;
-
-    const t0 = performance.now();
-    const result = this.landmarker.detectForVideo(video, ts);
-    const elapsed = performance.now() - t0;
-
-    this.stats.lastDetectMs = elapsed;
-    this.stats.avgDetectMs =
-      this.stats.avgDetectMs === 0 ? elapsed : this.stats.avgDetectMs * 0.9 + elapsed * 0.1;
-    this.stats.detectCount++;
-    this.stats.detectMsTotal += elapsed;
+  private handleResult(data: Float32Array | null, captureMs: number, detectMs: number): void {
+    const nowMs = performance.now();
+    const s = this.stats;
+    s.lastDetectMs = detectMs;
+    s.avgDetectMs = s.avgDetectMs === 0 ? detectMs : s.avgDetectMs * 0.9 + detectMs * 0.1;
+    s.detectCount++;
+    s.detectMsTotal += detectMs;
+    s.latencyMsTotal += nowMs - captureMs;
     this.countInWindow++;
     if (nowMs - this.countWindowStart >= 1000) {
-      this.stats.detectFps = (this.countInWindow * 1000) / (nowMs - this.countWindowStart);
+      s.detectFps = (this.countInWindow * 1000) / (nowMs - this.countWindowStart);
       this.countWindowStart = nowMs;
       this.countInWindow = 0;
     }
 
-    const landmarks = result.landmarks[0];
-    if (!landmarks || landmarks.length === 0) {
+    if (!data) {
       // 見失ったら次に見つけたときに古い位置から滑らないようリセットする
-      if (this.latest && nowMs - this.latest.timeMs > this.cfg.pose.lostAfterMs) {
+      if (this.latest && captureMs - this.latest.timeMs > this.cfg.pose.lostAfterMs) {
         this.smoother.reset();
         this.latest = null;
       }
-      return true;
+      return;
     }
 
-    this.stats.foundCount++;
-    const raw: Joint[] = landmarks.map((lm) => ({ x: lm.x, y: lm.y, v: lm.visibility ?? 0 }));
-    this.latest = { joints: this.smoother.apply(raw, nowMs / 1000), timeMs: nowMs };
-    return true;
+    s.foundCount++;
+    const raw: Joint[] = [];
+    for (let i = 0; i < LANDMARK_COUNT; i++) {
+      raw.push({ x: data[i * 3]!, y: data[i * 3 + 1]!, v: data[i * 3 + 2]! });
+    }
+    // 平滑化と時刻は「フレームを取り出した時刻」を基準にする
+    this.latest = { joints: this.smoother.apply(raw, captureMs / 1000), timeMs: captureMs };
   }
 }

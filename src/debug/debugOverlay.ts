@@ -10,6 +10,7 @@ interface Bucket {
   detectFps: number;
   cameraFps: number | null;
   detectMs: number;
+  latencyMs: number;
   maxFrameMs: number;
   foundPct: number;
 }
@@ -20,6 +21,7 @@ interface Snapshot {
   camera: number;
   detectCount: number;
   detectMsTotal: number;
+  latencyMsTotal: number;
   foundCount: number;
 }
 
@@ -72,6 +74,7 @@ export class DebugOverlay {
         detectFps: detects / sec,
         cameraFps: this.camera.supported ? (next.camera - this.snap.camera) / sec : null,
         detectMs: detects > 0 ? (next.detectMsTotal - this.snap.detectMsTotal) / detects : 0,
+        latencyMs: detects > 0 ? (next.latencyMsTotal - this.snap.latencyMsTotal) / detects : 0,
         maxFrameMs: this.maxFrameMs,
         foundPct: detects > 0 ? ((next.foundCount - this.snap.foundCount) / detects) * 100 : 0,
       });
@@ -85,7 +88,7 @@ export class DebugOverlay {
     this.lastTextAt = nowMs;
 
     const lines = [
-      `カメラ ${video.videoWidth}x${video.videoHeight} 画面 ${canvasW}x${canvasH} [${stats.delegate}]`,
+      `カメラ ${video.videoWidth}x${video.videoHeight} 画面 ${canvasW}x${canvasH} [${stats.delegate}/${stats.mode}]`,
       `認識 ${stats.detectFps.toFixed(1)}fps ${stats.avgDetectMs.toFixed(0)}ms  姿勢 ${pose ? 'あり' : 'なし'}`,
       TRACKED_POINTS.map((tp) => {
         const v = pose?.joints[tp.index]?.v;
@@ -93,12 +96,12 @@ export class DebugOverlay {
       }).join(' '),
       '',
       `${BUCKET_MS / 1000}秒ごとの平均（上が新しい）`,
-      '秒前 描画 認識 ｶﾒﾗ 認識ms 最長ms 検出%',
+      '秒前 描画 認識 ｶﾒﾗ 認識ms 遅延ms 最長ms 検出%',
     ];
     this.history.forEach((b, i) => {
       lines.push(
         `${pad((i + 1) * (BUCKET_MS / 1000), 3)} ${pad(b.renderFps, 5)} ${pad(b.detectFps, 4)} ` +
-          `${pad(b.cameraFps, 4)} ${pad(b.detectMs, 6)} ${pad(b.maxFrameMs, 6)} ${pad(b.foundPct, 5)}`,
+          `${pad(b.cameraFps, 4)} ${pad(b.detectMs, 6)} ${pad(b.latencyMs, 6)} ${pad(b.maxFrameMs, 6)} ${pad(b.foundPct, 5)}`,
       );
     });
     this.el.textContent = lines.join('\n');
@@ -111,6 +114,7 @@ export class DebugOverlay {
       camera: this.camera.count,
       detectCount: stats.detectCount,
       detectMsTotal: stats.detectMsTotal,
+      latencyMsTotal: stats.latencyMsTotal,
       foundCount: stats.foundCount,
     };
   }
