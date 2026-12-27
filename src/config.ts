@@ -123,6 +123,8 @@ export interface AppConfig {
   score: ScoreConfig;
   /** ノーツが中心からターゲットまで移動する時間（秒）。小さいほど速い */
   noteApproachSec: number;
+  /** ノーツを取ったときの効果音の音量（0〜1）。0 で鳴らさない */
+  hitSoundVolume: number;
   chart: {
     difficulty: DifficultyId;
     /** 曲の最初と最後の、ノーツを置かない時間（秒） */
@@ -239,6 +241,7 @@ export function loadConfig(search: string): AppConfig {
       maxComboBonus: 2,
     },
     noteApproachSec: 1.3,
+    hitSoundVolume: 0.35,
     chart: {
       difficulty: 'normal',
       leadInSec: 4,

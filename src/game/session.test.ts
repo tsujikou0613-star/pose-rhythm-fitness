@@ -49,6 +49,15 @@ function play(chart: Chart, fps: number, delaySec: number, lateSec = 0) {
 }
 
 describe('PlaySession（譜面・判定・スコアの通し）', () => {
+  it('確定した判定は takeGrades で1回だけ受け取れる（効果音用）', () => {
+    const chart = chartOf('normal');
+    const s = play(chart, 30, 0.05);
+    const grades = s.takeGrades();
+    expect(grades).toHaveLength(chart.notes.length);
+    expect(grades.every((g) => g === 'perfect')).toBe(true);
+    expect(s.takeGrades()).toHaveLength(0);
+  });
+
   it('自動生成した譜面は、譜面どおりに動けば全部 PERFECT で取れる', () => {
     for (const d of ['easy', 'normal', 'hard'] as const) {
       const chart = chartOf(d);

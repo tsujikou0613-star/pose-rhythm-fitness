@@ -1,5 +1,6 @@
 import './style.css';
 import { TrackPlayer } from './audio/player';
+import { HitSound } from './audio/hitSound';
 import { BeatTrackSource, FileTrackSource } from './audio/sources';
 import type { Track, TrackSource } from './audio/track';
 import { countCameraFrames, startCamera, stopCamera } from './camera';
@@ -237,6 +238,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
   // 自動計測で作り直すことがあるので差し替え可能にしておく。切り替え中は null
   let tracker: PoseTracker | null = initialTracker;
   let camera = cfg.camera;
+  const hitSound = new HitSound(player.ctx, cfg.hitSoundVolume);
 
   const cameraFrames = countCameraFrames(video);
   const debug = cfg.debug ? new DebugOverlay(el('debug'), cameraFrames) : null;
@@ -454,6 +456,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         const raw = cfg.fakePose ? pose : (tracker?.getPose(now, false) ?? null);
         if (raw) session.feedPose(raw, player.songTimeAt(raw.timeMs) - cfg.judgeOffsetMs / 1000);
         session.update(songNow);
+        for (const grade of session.takeGrades()) hitSound.play(grade);
 
         renderer.drawTargets(calib.targets, 0.3);
         const beats = scene.track.analysis.beats;

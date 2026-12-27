@@ -24,6 +24,8 @@ export interface VisibleNote {
 export class PlaySession {
   readonly score: ScoreKeeper;
   readonly effects: HitEffect[] = [];
+  /** まだ取り出されていない判定（効果音を鳴らす側が takeGrades で受け取る） */
+  private newGrades: Grade[] = [];
   private readonly judge: Judge;
   private readonly notes: readonly Note[];
   private lastPoseTimeMs = -1;
@@ -71,7 +73,15 @@ export class PlaySession {
     for (const ev of events) {
       this.score.apply(ev);
       this.effects.push({ target: ev.note.target, grade: ev.grade, at });
+      this.newGrades.push(ev.grade);
     }
+  }
+
+  /** 前回の呼び出しのあとに確定した判定を、確定した順に返す */
+  takeGrades(): Grade[] {
+    const out = this.newGrades;
+    this.newGrades = [];
+    return out;
   }
 
   /** いま画面に出すノーツ（まだ判定されていないもの） */
