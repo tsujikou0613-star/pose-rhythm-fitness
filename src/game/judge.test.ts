@@ -67,12 +67,12 @@ describe('Judge', () => {
   });
 
   it('足首で取るときの判定円は手首より大きい', () => {
-    const t = T(8);
+    const t = T(4);
     // 手の半径より外、足の半径より内側の位置
     const off = (t.handRadius + t.footRadius) / 2;
     const p = { x: t.x, y: t.y - off };
-    expect(judgeOf([{ time: 5, target: 8 }]).feed(sample(5, { lh: p }))).toHaveLength(0);
-    expect(judgeOf([{ time: 5, target: 8 }]).feed(sample(5, { lf: p }))).toHaveLength(1);
+    expect(judgeOf([{ time: 5, target: 4 }]).feed(sample(5, { lh: p }))).toHaveLength(0);
+    expect(judgeOf([{ time: 5, target: 4 }]).feed(sample(5, { lf: p }))).toHaveLength(1);
   });
 
   it('信頼度の低い点ではヒットしない', () => {

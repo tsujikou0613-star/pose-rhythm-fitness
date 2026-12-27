@@ -6,7 +6,7 @@ import { TARGET_TABLE, type TargetMove } from './body';
 //
 // 譜面は「拍の情報」（TrackAnalysis）だけから作る。手作業でノーツを置く必要はない。
 //   1. 小節ごとに、曲の盛り上がりと難しさからノーツの数（リズムの型）を決める
-//   2. ノーツごとに、取る動き（腕を伸ばす／踏み出す／蹴り上げる／しゃがむ）を決める
+//   2. ノーツごとに、取る動き（腕を伸ばす／踏み出す／しゃがむ）を決める
 //   3. 体に無理がかからないよう、安全制約に反する置き方は別の動きに置き換える
 
 /** 譜面の1ノーツ。JSON にそのまま保存できる形（時刻とターゲット番号） */
@@ -31,16 +31,16 @@ export interface Difficulty {
   label: string;
   /** ノーツの間隔の目安（秒）。小さいほど忙しい。BPM が違っても体感の忙しさがそろう */
   intervalSec: number;
-  /** 下半身を使うノーツ（踏み出す・蹴り上げる・しゃがむ）の割合の目安 */
+  /** 下半身を使うノーツ（踏み出す・しゃがむ）の割合の目安 */
   lowerShare: number;
   /** 盛り上がる小節の頭を、両手同時のノーツにする確率 */
   doubleRate: number;
 }
 
 export const DIFFICULTIES: Record<DifficultyId, Difficulty> = {
-  easy: { label: 'やさしい', intervalSec: 1.0, lowerShare: 0.25, doubleRate: 0 },
-  normal: { label: 'ふつう', intervalSec: 0.62, lowerShare: 0.32, doubleRate: 0.15 },
-  hard: { label: 'はげしい', intervalSec: 0.42, lowerShare: 0.38, doubleRate: 0.25 },
+  easy: { label: 'やさしい', intervalSec: 1.3, lowerShare: 0.25, doubleRate: 0 },
+  normal: { label: 'ふつう', intervalSec: 0.85, lowerShare: 0.3, doubleRate: 0.15 },
+  hard: { label: 'はげしい', intervalSec: 0.58, lowerShare: 0.35, doubleRate: 0.25 },
 };
 
 /** 安全制約。時間はすべて秒 */
@@ -49,8 +49,6 @@ export interface SafetyRules {
   footSwitchSec: number;
   /** 足のノーツのあと、同じ足のノーツまで空ける時間 */
   footRepeatSec: number;
-  /** 蹴り上げのあと、次の下半身のノーツまで空ける時間（足を下ろして立て直す余裕） */
-  afterKickSec: number;
   /** しゃがむノーツどうしの間隔 */
   squatRepeatSec: number;
   /** しゃがんだあと、次の足のノーツまで空ける時間（立ち上がる余裕） */
@@ -66,7 +64,6 @@ export interface SafetyRules {
 export const DEFAULT_SAFETY: SafetyRules = {
   footSwitchSec: 0.9,
   footRepeatSec: 0.45,
-  afterKickSec: 0.9,
   squatRepeatSec: 1.0,
   afterSquatSec: 0.7,
   squatAfterFootSec: 0.7,
@@ -83,8 +80,7 @@ export interface ChartOptions {
   tailSec: number;
 }
 
-const isLower = (m: TargetMove) => m !== 'reach';
-const isFoot = (m: TargetMove) => m === 'step' || m === 'raise';
+const isFoot = (m: TargetMove) => m === 'step';
 const EPS = 1e-6;
 
 /** これまでに置いたノーツに対して、新しいノーツが安全制約を満たすか。満たさなければ理由を返す */
@@ -112,9 +108,6 @@ export function checkPlacement(placed: readonly Note[], note: Note, rules: Safet
         if (gap < need - EPS) return '足のノーツの間隔が短い';
       }
       if (p.move === 'squat' && gap < rules.afterSquatSec - EPS) return 'しゃがんだ直後の足のノーツ';
-    }
-    if (isLower(info.move) && p.move === 'raise' && gap < rules.afterKickSec - EPS) {
-      return '蹴り上げの直後の下半身のノーツ';
     }
     if (info.move === 'squat') {
       if (p.move === 'squat' && gap < rules.squatRepeatSec - EPS) return 'しゃがむノーツの間隔が短い';
@@ -164,21 +157,18 @@ const RHYTHMS: Record<number, number[][]> = {
   ],
 };
 
-/** 手のノーツの並べ方。i 番目のノーツのターゲット番号を返す（0〜5：右上,左上,右斜め,左斜め,右横,左横） */
+/** 手のノーツの並べ方。i 番目のノーツのターゲット番号を返す（0〜3：右上,左上,右横,左横） */
 const HAND_PATTERNS: ((i: number, h: number) => number)[] = [
   // 同じ高さで左右交互
   (i, h) => h * 2 + (i % 2),
   // 右横から頭上を通って左横へ、往復
-  (i) => {
-    const order = [4, 2, 0, 1, 3, 5, 3, 1, 0, 2];
-    return order[i % order.length]!;
-  },
-  // 左右交互に高さを変える
-  (i, h) => ((h + Math.floor(i / 2)) % 3) * 2 + (i % 2),
+  (i) => [2, 0, 1, 3, 1, 0][i % 6]!,
+  // 左右交互に、2つごとに高さを変える
+  (i, h) => ((h + Math.floor(i / 2)) % 2) * 2 + (i % 2),
   // 上と横を交互に、左右も交互
-  (i) => [0, 5, 1, 4][i % 4]!,
-  // 片側で上→斜め→横、次に反対側
-  (i) => [0, 2, 4, 1, 3, 5][i % 6]!,
+  (i) => [0, 3, 1, 2][i % 4]!,
+  // 片側で上→横、次に反対側
+  (i) => [0, 2, 1, 3][i % 4]!,
 ];
 
 function median(values: number[]): number {
@@ -221,12 +211,11 @@ export function generateChart(analysis: TrackAnalysis, opts: ChartOptions): Char
     return true;
   };
 
-  /** 下半身のノーツを1つ選ぶ。踏み出しを多め、蹴り上げとしゃがむを少なめに */
+  /** 下半身のノーツを1つ選ぶ。踏み出しを多め、しゃがむを少なめに */
   const pickLower = (): number => {
-    const r = rng();
-    if (r < 0.28) return 10; // しゃがむ
+    if (rng() < 0.35) return 6; // しゃがむ
     footSide = 1 - footSide;
-    return (r < 0.62 ? 8 : 6) + footSide; // 踏み出す / 蹴り上げる
+    return 4 + footSide; // 踏み出す
   };
 
   bars.forEach((bar, barIndex) => {
@@ -242,7 +231,7 @@ export function generateChart(analysis: TrackAnalysis, opts: ChartOptions): Char
       const options = RHYTHMS[count]!;
       rhythm = options[Math.floor(rng() * options.length)]!;
       handPattern = HAND_PATTERNS[Math.floor(rng() * HAND_PATTERNS.length)]!;
-      handHeight = Math.floor(rng() * 3);
+      handHeight = Math.floor(rng() * 2);
       handIndex = Math.floor(rng() * 2);
     }
 

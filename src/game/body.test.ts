@@ -36,13 +36,12 @@ describe('layoutTargets', () => {
   const angle = (t: { x: number; y: number }) =>
     (Math.atan2((t.x - origin.x) * ASPECT, -(t.y - origin.y)) * 180) / Math.PI;
 
-  it('手7か所（上段6・下段1）と足4か所（蹴り上げ2・踏み出し2）の計11か所を置く', () => {
-    expect(targets).toHaveLength(11);
-    expect(by('reach')).toHaveLength(6);
+  it('手5か所（上段4・下段1）と足2か所（踏み出し）の計7か所を置く', () => {
+    expect(targets).toHaveLength(7);
+    expect(by('reach')).toHaveLength(4);
     expect(by('squat')).toHaveLength(1);
-    expect(by('raise')).toHaveLength(2);
     expect(by('step')).toHaveLength(2);
-    expect(targets.map((t) => t.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect(targets.map((t) => t.id)).toEqual([0, 1, 2, 3, 4, 5, 6]);
   });
 
   it('TARGET_TABLE（譜面生成が使う表）と実際の配置が一致する', () => {
@@ -50,7 +49,7 @@ describe('layoutTargets', () => {
   });
 
   it('左右のターゲットは対称に並ぶ', () => {
-    for (let i = 0; i < 10; i += 2) {
+    for (let i = 0; i < 6; i += 2) {
       const r = targets[i]!;
       const l = targets[i + 1]!;
       expect(r.side).toBe('right');
@@ -97,17 +96,6 @@ describe('layoutTargets', () => {
       expect(d).toBeGreaterThan(body.armLength);
     }
     expect(t.y).toBeLessThan(body.ankleY);
-  });
-
-  it('蹴り上げる足のターゲットは股関節から脚の届く距離にあり、踏み出しより高く外側にある', () => {
-    const steps = by('step');
-    by('raise').forEach((t, i) => {
-      const hip = t.side === 'left' ? body.leftHip : body.rightHip;
-      const d = Math.hypot((t.x - hip.x) * ASPECT, t.y - hip.y);
-      expect(d).toBeCloseTo(body.legLength * cfg.targets.footRaiseReach, 6);
-      expect(t.y).toBeLessThan(steps[i]!.y);
-      expect(Math.abs(t.x - 0.5)).toBeGreaterThan(Math.abs(steps[i]!.x - 0.5));
-    });
   });
 
   it('足のターゲットは、立っているだけの足首では入らない', () => {
