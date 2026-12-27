@@ -32,6 +32,22 @@ export async function startCamera(video: HTMLVideoElement, cfg: AppConfig): Prom
   }
 }
 
+/**
+ * カメラから実際に届いたフレーム数を数える（デバッグ用）。
+ * 暗い場所ではカメラ側が露出を稼ぐためにフレームレートを落とすことがあり、
+ * その場合は認識をいくら速くしても fps は上がらない。
+ */
+export function countCameraFrames(video: HTMLVideoElement): { count: number; supported: boolean } {
+  const counter = { count: 0, supported: 'requestVideoFrameCallback' in video };
+  if (!counter.supported) return counter;
+  const onFrame = () => {
+    counter.count++;
+    video.requestVideoFrameCallback(onFrame);
+  };
+  video.requestVideoFrameCallback(onFrame);
+  return counter;
+}
+
 function describeCameraError(err: unknown): string {
   const name = err instanceof DOMException ? err.name : '';
   switch (name) {

@@ -88,7 +88,7 @@ export function loadConfig(search: string): AppConfig {
       dCutoff: 1,
     },
     render: {
-      maxDpr: 1.5,
+      maxDpr: num(p, 'dpr', 1.5),
       fit,
       mirror: true,
       silhouetteAlpha: 0.38,

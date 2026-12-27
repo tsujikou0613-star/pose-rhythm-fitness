@@ -1,5 +1,5 @@
 import './style.css';
-import { startCamera } from './camera';
+import { countCameraFrames, startCamera } from './camera';
 import { loadConfig } from './config';
 import { DebugOverlay } from './debug/debugOverlay';
 import { PoseTracker } from './pose/poseTracker';
@@ -52,7 +52,7 @@ async function start(): Promise<void> {
 }
 
 function run(tracker: PoseTracker): void {
-  const debug = cfg.debug ? new DebugOverlay(el('debug')) : null;
+  const debug = cfg.debug ? new DebugOverlay(el('debug'), countCameraFrames(video)) : null;
 
   const frame = (now: number) => {
     // 認識は「新しいカメラフレームがあり、かつ頻度上限内」のときだけ実行される

@@ -11,6 +11,11 @@ export interface TrackerStats {
   avgDetectMs: number;
   /** 直近1秒の認識回数 */
   detectFps: number;
+  /** 以下は起動からの累計（デバッグ表示の区間集計用） */
+  detectCount: number;
+  detectMsTotal: number;
+  /** 体を検出できた認識の回数 */
+  foundCount: number;
 }
 
 /**
@@ -46,7 +51,15 @@ export class PoseTracker {
     delegate: Delegate,
   ) {
     this.smoother = new PoseSmoother(cfg.smoothing);
-    this.stats = { delegate, lastDetectMs: 0, avgDetectMs: 0, detectFps: 0 };
+    this.stats = {
+      delegate,
+      lastDetectMs: 0,
+      avgDetectMs: 0,
+      detectFps: 0,
+      detectCount: 0,
+      detectMsTotal: 0,
+      foundCount: 0,
+    };
   }
 
   static async create(cfg: AppConfig): Promise<PoseTracker> {
@@ -109,6 +122,8 @@ export class PoseTracker {
     this.stats.lastDetectMs = elapsed;
     this.stats.avgDetectMs =
       this.stats.avgDetectMs === 0 ? elapsed : this.stats.avgDetectMs * 0.9 + elapsed * 0.1;
+    this.stats.detectCount++;
+    this.stats.detectMsTotal += elapsed;
     this.countInWindow++;
     if (nowMs - this.countWindowStart >= 1000) {
       this.stats.detectFps = (this.countInWindow * 1000) / (nowMs - this.countWindowStart);
@@ -126,6 +141,7 @@ export class PoseTracker {
       return true;
     }
 
+    this.stats.foundCount++;
     const raw: Joint[] = landmarks.map((lm) => ({ x: lm.x, y: lm.y, v: lm.visibility ?? 0 }));
     this.latest = { joints: this.smoother.apply(raw, nowMs / 1000), timeMs: nowMs };
     return true;
