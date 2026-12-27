@@ -20,6 +20,8 @@ export interface BodyMeasure {
   /** 以下は正規化座標 */
   leftShoulder: Vec;
   rightShoulder: Vec;
+  leftHip: Vec;
+  rightHip: Vec;
   hipCenter: Vec;
   /** 足首の高さ（床の目安） */
   ankleY: number;
@@ -29,7 +31,7 @@ export type TargetKind = 'hand' | 'foot';
 
 /**
  * そのターゲットを取るための動き。譜面を作るときの安全制約に使う。
- *  reach: 腕を伸ばす / squat: しゃがんで手を下げる / step: 横へ踏み出す / raise: 足を上げる
+ *  reach: 腕を伸ばす / squat: しゃがんで手を下げる / step: 横へ踏み出す / raise: 横へ蹴り上げる
  */
 export type TargetMove = 'reach' | 'squat' | 'step' | 'raise';
 
@@ -37,8 +39,8 @@ export interface Target {
   id: number;
   kind: TargetKind;
   move: TargetMove;
-  /** 本人から見た左右。鏡像表示なので、画面上でも同じ側に出る */
-  side: 'left' | 'right';
+  /** 本人から見た左右。鏡像表示なので、画面上でも同じ側に出る。center は体の真下 */
+  side: 'left' | 'right' | 'center';
   /** 正規化座標での中心 */
   x: number;
   y: number;
@@ -71,6 +73,8 @@ export function measureBody(j: readonly Joint[], aspect: number): BodyMeasure {
       (limb(LM.LEFT_HIP, LM.LEFT_KNEE, LM.LEFT_ANKLE) + limb(LM.RIGHT_HIP, LM.RIGHT_KNEE, LM.RIGHT_ANKLE)) / 2,
     leftShoulder: { x: ls.x, y: ls.y },
     rightShoulder: { x: rs.x, y: rs.y },
+    leftHip: { x: lh.x, y: lh.y },
+    rightHip: { x: rh.x, y: rh.y },
     hipCenter: { x: (lh.x + rh.x) / 2, y: (lh.y + rh.y) / 2 },
     ankleY: (p(LM.LEFT_ANKLE).y + p(LM.RIGHT_ANKLE).y) / 2,
   };
@@ -87,86 +91,87 @@ export function averageBody(samples: readonly BodyMeasure[]): BodyMeasure {
     legLength: mean((b) => b.legLength),
     leftShoulder: vec((b) => b.leftShoulder),
     rightShoulder: vec((b) => b.rightShoulder),
+    leftHip: vec((b) => b.leftHip),
+    rightHip: vec((b) => b.rightHip),
     hipCenter: vec((b) => b.hipCenter),
     ankleY: mean((b) => b.ankleY),
   };
 }
 
+/** ノーツが流れ出す中心（胴体の中心）。正規化座標 */
+export function noteOrigin(body: BodyMeasure): Vec {
+  return {
+    x: (body.leftShoulder.x + body.rightShoulder.x + 2 * body.hipCenter.x) / 4,
+    y: (body.leftShoulder.y + body.rightShoulder.y + 2 * body.hipCenter.y) / 4,
+  };
+}
+
 /**
  * 体格と立ち位置からターゲットを配置する（画面座標では固定しない）。
+ * ノーツは胴体の中心から放射状に流れるので、中心から見た方向が重ならないように広げて置く。
  *  - 手（上段）：左右の肩を中心に、腕の届く円弧上へ（上寄り・斜め上・真横）
- *  - 手（下段）：ひざの少し上の高さ。立ったままでは届かないので、しゃがんで取る
- *  - 足（踏み出し）：左右の床近く。横へ一歩踏み出して取る
- *  - 足（上げる）：ひざ下の高さ。ももを上げて取る
+ *  - 手（下段）：体の真下、ひざの高さに1つ。立ったままでは届かないので、しゃがんで取る
+ *  - 足（蹴り上げ）：股関節を中心に、脚の届く円弧上の斜め下・外側。横へ蹴り上げて取る
+ *  - 足（踏み出し）：床の近く。横へ一歩踏み出して取る
  * 奥行きは判定できないので、前後方向の動きを使う配置はしない。
  * 番号は 右→左 の順で交互。
- *   0,1:上  2,3:斜め上  4,5:横  6,7:しゃがむ  8,9:踏み出す  10,11:足を上げる
+ *   0,1:上  2,3:斜め上  4,5:横  6,7:蹴り上げる  8,9:踏み出す  10:しゃがむ
  */
 export function layoutTargets(body: BodyMeasure, aspect: number, cfg: AppConfig['targets']): Target[] {
   const targets: Target[] = [];
   const handRadius = body.shoulderWidth * cfg.handRadius;
   const footRadius = body.shoulderWidth * cfg.footRadius;
+  const add = (t: Pick<Target, 'kind' | 'move' | 'side' | 'x' | 'y'>) =>
+    targets.push({ ...t, id: targets.length, handRadius, footRadius });
   // 鏡像化前の映像では、本人の左が x の大きい側になる
   const sides = [
-    { side: 'right' as const, dir: -1, shoulder: body.rightShoulder },
-    { side: 'left' as const, dir: 1, shoulder: body.leftShoulder },
+    { side: 'right' as const, dir: -1, shoulder: body.rightShoulder, hip: body.rightHip },
+    { side: 'left' as const, dir: 1, shoulder: body.leftShoulder, hip: body.leftHip },
   ];
+  const rad = (deg: number) => (deg * Math.PI) / 180;
 
   const reach = body.armLength * cfg.handReach;
   for (const deg of cfg.handAnglesDeg) {
-    const rad = (deg * Math.PI) / 180;
     for (const s of sides) {
-      targets.push({
-        id: targets.length,
+      add({
         kind: 'hand',
         move: 'reach',
         side: s.side,
-        x: s.shoulder.x + (s.dir * reach * Math.sin(rad)) / aspect,
-        y: s.shoulder.y - reach * Math.cos(rad),
-        handRadius,
-        footRadius,
+        x: s.shoulder.x + (s.dir * reach * Math.sin(rad(deg))) / aspect,
+        y: s.shoulder.y - reach * Math.cos(rad(deg)),
       });
     }
   }
 
+  const kick = body.legLength * cfg.footRaiseReach;
   for (const s of sides) {
-    targets.push({
-      id: targets.length,
-      kind: 'hand',
-      move: 'squat',
+    add({
+      kind: 'foot',
+      move: 'raise',
       side: s.side,
-      x: s.shoulder.x + (s.dir * body.armLength * cfg.lowHandSide) / aspect,
-      y: body.ankleY - body.legLength * cfg.lowHandHeight,
-      handRadius,
-      footRadius,
+      x: s.hip.x + (s.dir * kick * Math.sin(rad(cfg.footRaiseDeg))) / aspect,
+      y: s.hip.y + kick * Math.cos(rad(cfg.footRaiseDeg)),
     });
   }
 
   for (const s of sides) {
-    targets.push({
-      id: targets.length,
+    add({
       kind: 'foot',
       move: 'step',
       side: s.side,
       x: body.hipCenter.x + (s.dir * body.legLength * cfg.footSide) / aspect,
       y: body.ankleY - body.legLength * cfg.footLift,
-      handRadius,
-      footRadius,
     });
   }
 
-  for (const s of sides) {
-    targets.push({
-      id: targets.length,
-      kind: 'foot',
-      move: 'raise',
-      side: s.side,
-      x: body.hipCenter.x + (s.dir * body.legLength * cfg.footRaiseSide) / aspect,
-      y: body.ankleY - body.legLength * cfg.footRaiseHeight,
-      handRadius,
-      footRadius,
-    });
-  }
+  add({
+    kind: 'hand',
+    move: 'squat',
+    side: 'center',
+    x: body.hipCenter.x,
+    y: body.ankleY - body.legLength * cfg.lowHandHeight,
+  });
+
   return targets;
 }
 

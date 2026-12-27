@@ -66,17 +66,19 @@ export interface AppConfig {
     /** 手のターゲットの方向。真上を0度として外側へ傾ける角度。左右対称に置く */
     handAnglesDeg: number[];
     /**
-     * しゃがんで取る手のターゲット。立ったまま腕を下ろしても届かない低さに置く。
-     * 高さは床から（脚の長さ×lowHandHeight）、横位置は肩から外側へ（腕の長さ×lowHandSide）。
+     * しゃがんで取る手のターゲット。体の中心の真下、床から（脚の長さ×この値）の高さに1つ置く。
+     * 立ったまま腕を下ろしても届かない低さにする。
      */
     lowHandHeight: number;
-    lowHandSide: number;
     /** 横へ踏み出して取る足のターゲット。横位置（脚の長さ×この値、腰の中心から）と床からの高さ */
     footSide: number;
     footLift: number;
-    /** 足を上げて取る足のターゲット（もも上げ）。横位置と床からの高さ（どちらも脚の長さ×この値） */
-    footRaiseSide: number;
-    footRaiseHeight: number;
+    /**
+     * 横へ蹴り上げて取る足のターゲット。股関節を中心に、真下から外側へ footRaiseDeg 度、
+     * 距離は（脚の長さ×footRaiseReach）。足の判定円が大きいので、実際にはこれより低い蹴りでも届く
+     */
+    footRaiseDeg: number;
+    footRaiseReach: number;
     /** 判定円の半径（肩幅×この値）。足は手より大きくする */
     handRadius: number;
     footRadius: number;
@@ -155,12 +157,11 @@ export function loadConfig(search: string): AppConfig {
     targets: {
       handReach: 0.9,
       handAnglesDeg: [8, 50, 92],
-      lowHandHeight: 0.6,
-      lowHandSide: 0.65,
-      footSide: 0.75,
+      lowHandHeight: 0.56,
+      footSide: 0.6,
       footLift: 0.08,
-      footRaiseSide: 0.2,
-      footRaiseHeight: 0.45,
+      footRaiseDeg: 55,
+      footRaiseReach: 0.95,
       handRadius: 0.4,
       footRadius: 0.65,
     },

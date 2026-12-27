@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../config';
-import { layoutTargets, measureBody, targetsOverflow } from './body';
+import { layoutTargets, measureBody, noteOrigin, targetsOverflow } from './body';
 import { makePose } from './testPose';
 
 const cfg = loadConfig('');
@@ -30,26 +30,28 @@ describe('measureBody', () => {
 describe('layoutTargets', () => {
   const body = measureBody(makePose(), ASPECT);
   const targets = layoutTargets(body, ASPECT, cfg.targets);
-
   const by = (move: string) => targets.filter((t) => t.move === move);
+  const origin = noteOrigin(body);
+  /** 中心から見た方向（度）。真上が0、本人の左側が正 */
+  const angle = (t: { x: number; y: number }) =>
+    (Math.atan2((t.x - origin.x) * ASPECT, -(t.y - origin.y)) * 180) / Math.PI;
 
-  it('手8か所（上段6・下段2）と足4か所（踏み出し2・上げる2）の計12か所を置く', () => {
-    expect(targets).toHaveLength(12);
-    expect(targets.filter((t) => t.kind === 'hand')).toHaveLength(8);
-    expect(targets.filter((t) => t.kind === 'foot')).toHaveLength(4);
+  it('手7か所（上段6・下段1）と足4か所（蹴り上げ2・踏み出し2）の計11か所を置く', () => {
+    expect(targets).toHaveLength(11);
     expect(by('reach')).toHaveLength(6);
-    expect(by('squat')).toHaveLength(2);
-    expect(by('step')).toHaveLength(2);
+    expect(by('squat')).toHaveLength(1);
     expect(by('raise')).toHaveLength(2);
-    expect(targets.map((t) => t.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+    expect(by('step')).toHaveLength(2);
+    expect(targets.map((t) => t.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   });
 
-  it('左右対称に並ぶ', () => {
-    for (let i = 0; i < targets.length; i += 2) {
+  it('左右のターゲットは対称に並ぶ', () => {
+    for (let i = 0; i < 10; i += 2) {
       const r = targets[i]!;
       const l = targets[i + 1]!;
       expect(r.side).toBe('right');
       expect(l.side).toBe('left');
+      expect(r.move).toBe(l.move);
       expect(r.y).toBeCloseTo(l.y, 6);
       expect(r.x + l.x).toBeCloseTo(1, 6);
     }
@@ -58,7 +60,18 @@ describe('layoutTargets', () => {
   it('本人の右側のターゲットは、鏡像化前の映像では左（x が小さい側）にある', () => {
     for (const t of targets) {
       if (t.side === 'right') expect(t.x).toBeLessThan(0.5);
-      else expect(t.x).toBeGreaterThan(0.5);
+      if (t.side === 'left') expect(t.x).toBeGreaterThan(0.5);
+    }
+  });
+
+  it('中心から見た方向が、どの2つのターゲットも 15 度以上離れている（ノーツの向きで見分けられる）', () => {
+    for (const a of targets) {
+      for (const b of targets) {
+        if (a.id >= b.id) continue;
+        let d = Math.abs(angle(a) - angle(b));
+        if (d > 180) d = 360 - d;
+        expect(d, `${a.id}(${a.move}) と ${b.id}(${b.move})`).toBeGreaterThan(15);
+      }
     }
   });
 
@@ -70,15 +83,36 @@ describe('layoutTargets', () => {
     }
   });
 
-  it('下段の手のターゲットは、立ったまま腕を下ろしても届かない（しゃがむ必要がある）', () => {
-    for (const t of by('squat')) {
-      const s = t.side === 'left' ? body.leftShoulder : body.rightShoulder;
-      // 立ったままで手首が届く一番低い位置
-      const lowestWrist = s.y + body.armLength;
-      expect(t.y - t.handRadius).toBeGreaterThan(lowestWrist);
-      // 肩を下げれば届く横位置にある
-      expect(Math.abs(t.x - s.x) * ASPECT).toBeLessThan(body.armLength);
-      expect(t.y).toBeLessThan(body.ankleY);
+  it('下段の手のターゲットは体の真下にあり、立ったまま腕を下ろしても届かない', () => {
+    const t = by('squat')[0]!;
+    expect(t.x).toBeCloseTo(body.hipCenter.x, 6);
+    expect(angle(t)).toBeCloseTo(180, 0);
+    for (const s of [body.leftShoulder, body.rightShoulder]) {
+      // 立ったままの肩から、判定円の縁までの最短距離が腕より長い
+      const d = Math.hypot((t.x - s.x) * ASPECT, t.y - s.y) - t.handRadius;
+      expect(d).toBeGreaterThan(body.armLength);
+    }
+    expect(t.y).toBeLessThan(body.ankleY);
+  });
+
+  it('蹴り上げる足のターゲットは股関節から脚の届く距離にあり、踏み出しより高く外側にある', () => {
+    const steps = by('step');
+    by('raise').forEach((t, i) => {
+      const hip = t.side === 'left' ? body.leftHip : body.rightHip;
+      const d = Math.hypot((t.x - hip.x) * ASPECT, t.y - hip.y);
+      expect(d).toBeCloseTo(body.legLength * cfg.targets.footRaiseReach, 6);
+      expect(t.y).toBeLessThan(steps[i]!.y);
+      expect(Math.abs(t.x - 0.5)).toBeGreaterThan(Math.abs(steps[i]!.x - 0.5));
+    });
+  });
+
+  it('足のターゲットは、立っているだけの足首では入らない', () => {
+    const ankleX = [body.leftHip.x, body.rightHip.x];
+    for (const t of targets.filter((x) => x.kind === 'foot')) {
+      for (const x of ankleX) {
+        const d = Math.hypot((t.x - x) * ASPECT, t.y - body.ankleY);
+        expect(d).toBeGreaterThan(t.footRadius);
+      }
     }
   });
 
@@ -89,25 +123,8 @@ describe('layoutTargets', () => {
     }
   });
 
-  it('上げる足のターゲットは、立っている足首では届かない高さにある', () => {
-    for (const t of by('raise')) {
-      expect(body.ankleY - t.y).toBeGreaterThan(t.footRadius);
-      expect(t.y).toBeGreaterThan(body.hipCenter.y);
-    }
-  });
-
   it('足で取るときの判定円は手より大きい', () => {
     for (const t of targets) expect(t.footRadius).toBeGreaterThan(t.handRadius);
-  });
-
-  it('ターゲットどうしの中心は、手の判定円が重ならない距離だけ離れている', () => {
-    for (const a of targets) {
-      for (const b of targets) {
-        if (a.id >= b.id) continue;
-        const d = Math.hypot((a.x - b.x) * ASPECT, a.y - b.y);
-        expect(d).toBeGreaterThan(a.handRadius + b.handRadius);
-      }
-    }
   });
 
   it('立ち位置が動けばターゲットも一緒に動く', () => {
