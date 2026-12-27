@@ -41,6 +41,8 @@ export interface Joint {
 
 export interface PoseFrame {
   joints: Joint[];
-  /** 認識した時刻（performance.now() のミリ秒） */
+  /** カメラがその映像を撮影した時刻の推定値（performance.now() と同じ基準のミリ秒） */
   timeMs: number;
+  /** 各関節点の速度 [vx, vy]×33（正規化座標/秒）。動きの予測に使う */
+  vel?: Float32Array;
 }

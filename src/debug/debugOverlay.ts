@@ -67,6 +67,7 @@ export class DebugOverlay {
     video: HTMLVideoElement,
     canvasW: number,
     canvasH: number,
+    trackingLabel: string,
   ): void {
     if (this.lastFrameAt > 0) {
       this.maxFrameMs = Math.max(this.maxFrameMs, nowMs - this.lastFrameAt);
@@ -108,6 +109,8 @@ export class DebugOverlay {
       stats
         ? `認識 ${stats.detectFps.toFixed(1)}fps ${stats.avgDetectMs.toFixed(0)}ms  姿勢 ${pose ? 'あり' : 'なし'}`
         : '認識 --',
+      // 遅延ms は撮影から認識結果が届くまで。撮影時刻をブラウザから取れない場合は見積もりを含む
+      `追従 ${trackingLabel}  撮影時刻 ${stats?.captureTimeKnown ? '実測' : '見積もり'}`,
       TRACKED_POINTS.map((tp) => {
         const v = pose?.joints[tp.index]?.v;
         return `${tp.label.replace('首', '')}${v === undefined ? '--' : v.toFixed(2)}`;

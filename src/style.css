@@ -117,6 +117,15 @@ body {
   padding: 8px 4px;
 }
 
+.options select {
+  padding: 6px 8px;
+  font-size: 14px;
+  color: inherit;
+  background: #141a3a;
+  border: 1px solid #4fd8ff66;
+  border-radius: 8px;
+}
+
 .options input {
   width: 20px;
   height: 20px;

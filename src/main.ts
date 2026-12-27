@@ -1,6 +1,13 @@
 import './style.css';
 import { countCameraFrames, startCamera, stopCamera } from './camera';
-import { loadConfig, type AppConfig } from './config';
+import {
+  TRACKING_PRESETS,
+  applyTrackingPreset,
+  isTrackingPreset,
+  loadConfig,
+  type AppConfig,
+  type TrackingPreset,
+} from './config';
 import { BENCH_CASES, Benchmark, getGpuName, type BenchCase } from './debug/benchmark';
 import { DebugOverlay } from './debug/debugOverlay';
 import { Calibrator, type Calibration } from './game/calibration';
@@ -28,8 +35,18 @@ function readFlag(key: string): boolean {
   }
 }
 function writeFlag(key: string, value: boolean): void {
+  writeText(key, value ? '1' : '0');
+}
+function readText(key: string): string | null {
   try {
-    localStorage.setItem(key, value ? '1' : '0');
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function writeText(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
   } catch {
     // 保存できなくても遊べる
   }
@@ -47,7 +64,16 @@ el('buildId').textContent = `build ${__BUILD_ID__}`;
 
 const optDebug = el<HTMLInputElement>('optDebug');
 const optBench = el<HTMLInputElement>('optBench');
+const optTracking = el<HTMLSelectElement>('optTracking');
 const DEBUG_KEY = 'prf.debug';
+const TRACKING_KEY = 'prf.tracking';
+
+// 追従の速さ（動きの予測と平滑化の強さ）。端末に保存する
+for (const [value, preset] of Object.entries(TRACKING_PRESETS)) {
+  optTracking.add(new Option(preset.label, value));
+}
+const savedTracking = readText(TRACKING_KEY);
+optTracking.value = isTrackingPreset(savedTracking) ? savedTracking : cfg.tracking;
 
 // デバッグ表示は開始画面のチェックで切り替える（端末に保存）。URL の ?debug=1 でも有効になる。
 // ホーム画面から起動すると URL パラメータを付けられないため、画面上で選べるようにしている。
@@ -88,6 +114,8 @@ async function start(): Promise<void> {
   cfg.debug = optDebug.checked;
   cfg.benchmark = optBench.checked;
   writeFlag(DEBUG_KEY, cfg.debug);
+  applyTrackingPreset(cfg, optTracking.value as TrackingPreset);
+  writeText(TRACKING_KEY, cfg.tracking);
 
   startButton.disabled = true;
   startButton.textContent = '準備中…';
@@ -101,7 +129,7 @@ async function start(): Promise<void> {
     // カメラの許可待ちとモデルの読み込みを並行して進める
     const [, tracker] = await Promise.all([
       startCamera(video, cfg.camera),
-      PoseTracker.create(cfg),
+      PoseTracker.create(cfg, video),
     ]);
     startOverlay.hidden = true;
     keepScreenAwake();
@@ -139,7 +167,7 @@ function run(initialTracker: PoseTracker | null): void {
       await startCamera(video, camera);
     }
     const next: AppConfig = { ...cfg, pose: { ...cfg.pose, delegate: c.delegate, useWorker: c.useWorker } };
-    tracker = await PoseTracker.create(next);
+    tracker = await PoseTracker.create(next, video);
     debug?.resetHistory();
   };
 
@@ -222,7 +250,7 @@ function run(initialTracker: PoseTracker | null): void {
     bench?.tick(now, tracker, pose, video);
     // 性能の計測中はゲームの流れを止め、計測の案内だけを出す
     setStatus(bench ? bench.message : updateScene(now, pose));
-    debug?.update(now, tracker?.stats ?? null, pose, video, renderer.width, renderer.height);
+    debug?.update(now, tracker?.stats ?? null, pose, video, renderer.width, renderer.height, TRACKING_PRESETS[cfg.tracking].label);
 
     requestAnimationFrame(frame);
   };

@@ -4,6 +4,30 @@
 export type Delegate = 'GPU' | 'CPU';
 export type FitMode = 'contain' | 'cover';
 
+/**
+ * 体の動きへの追従の速さ。速くするほど遅れは減るが、手足の震えや急停止時の行きすぎが増える。
+ *  smooth: 予測なし・強めの平滑化 / standard: 中間 / fast: 遅れをほぼ全部打ち消す
+ */
+export type TrackingPreset = 'smooth' | 'standard' | 'fast';
+
+export const TRACKING_PRESETS: Record<TrackingPreset, { label: string; gain: number; minCutoff: number }> = {
+  smooth: { label: 'なめらか', gain: 0, minCutoff: 1.5 },
+  standard: { label: '標準', gain: 0.7, minCutoff: 2.5 },
+  fast: { label: '速い', gain: 1, minCutoff: 4 },
+};
+
+export function isTrackingPreset(v: unknown): v is TrackingPreset {
+  return typeof v === 'string' && v in TRACKING_PRESETS;
+}
+
+/** 追従の速さを設定に反映する（認識を作る前に呼ぶ） */
+export function applyTrackingPreset(cfg: AppConfig, preset: TrackingPreset): void {
+  const p = TRACKING_PRESETS[preset];
+  cfg.tracking = preset;
+  cfg.prediction.gain = p.gain;
+  cfg.smoothing.minCutoff = p.minCutoff;
+}
+
 export interface AppConfig {
   debug: boolean;
   /** デバッグ時に、設定を自動で切り替えて性能を計測する */
@@ -39,6 +63,20 @@ export interface AppConfig {
     /** 速度に応じてカットオフを上げる係数。大きいほど速い動きの遅延が減る */
     beta: number;
     dCutoff: number;
+    /** 速度の推定に使うローパスのカットオフ(Hz) */
+    velocityCutoffHz: number;
+  };
+  tracking: TrackingPreset;
+  /** 動きの予測（撮影から表示までの遅れを、手足の速度から先読みして打ち消す） */
+  prediction: {
+    /** 予測の強さ。0 で予測なし、1 で遅れを全部打ち消す */
+    gain: number;
+    /** 先読みする時間の上限(ms) */
+    maxLeadMs: number;
+    /** 撮影時刻を取得できない環境で使う、カメラの遅れの見積もり(ms) */
+    cameraLatencyMs: number;
+    /** これより信頼度の低い関節点は予測しない */
+    minVisibility: number;
   };
   calibration: {
     /** 条件を満たした状態をこの時間（ms）続けると完了 */
@@ -124,23 +162,32 @@ export function loadConfig(search: string): AppConfig {
     camera: {
       width: num(p, 'w', 640),
       height: num(p, 'h', 480),
-      frameRate: 30,
+      // 対応していればフレームの間隔が半分になり、遅れが減る。非対応なら 30fps で動く
+      frameRate: 60,
     },
     pose: {
       modelPath: 'models/pose_landmarker_lite.task',
       wasmPath: 'mediapipe/wasm',
       delegate,
       useWorker: p.get('worker') !== '0',
-      maxDetectFps: num(p, 'fps', 30),
+      maxDetectFps: num(p, 'fps', 60),
       minPoseDetectionConfidence: 0.5,
       minPosePresenceConfidence: 0.5,
       minTrackingConfidence: 0.5,
       lostAfterMs: 500,
     },
     smoothing: {
-      minCutoff: 1.5,
+      minCutoff: TRACKING_PRESETS.standard.minCutoff,
       beta: 8,
       dCutoff: 1,
+      velocityCutoffHz: 5,
+    },
+    tracking: 'standard',
+    prediction: {
+      gain: TRACKING_PRESETS.standard.gain,
+      maxLeadMs: 180,
+      cameraLatencyMs: 60,
+      minVisibility: 0.3,
     },
     calibration: {
       holdMs: 2500,

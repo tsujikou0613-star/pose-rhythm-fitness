@@ -1,6 +1,7 @@
 import type { AppConfig, Delegate } from '../config';
 import { LANDMARK_COUNT, type Joint, type PoseFrame } from './landmarks';
 import { createEngine, type EngineInit, type PoseEngine } from './poseEngine';
+import { predictJoints } from './predict';
 import { PoseSmoother } from './smoother';
 import type { FromWorker, ToWorker } from './workerProtocol';
 
@@ -17,8 +18,10 @@ export interface TrackerStats {
   /** 以下は起動からの累計（デバッグ表示の区間集計用） */
   detectCount: number;
   detectMsTotal: number;
-  /** カメラフレームを取り出してから結果を受け取るまでの時間(ms)の累計 */
+  /** 撮影（の推定時刻）から認識結果を受け取るまでの時間(ms)の累計 */
   latencyMsTotal: number;
+  /** ブラウザから実際の撮影時刻を取得できているか。false なら見積もりの値を使っている */
+  captureTimeKnown: boolean;
   /** 体を検出できた認識の回数 */
   foundCount: number;
 }
@@ -135,6 +138,8 @@ export class PoseTracker {
   private lastSubmitAt = -Infinity;
   private countWindowStart = 0;
   private countInWindow = 0;
+  private attached = false;
+  private disposed = false;
   private readonly smoother: PoseSmoother;
 
   private constructor(
@@ -151,12 +156,20 @@ export class PoseTracker {
       detectCount: 0,
       detectMsTotal: 0,
       latencyMsTotal: 0,
+      captureTimeKnown: false,
       foundCount: 0,
     };
     backend.onResult = (data, captureMs, detectMs) => this.handleResult(data, captureMs, detectMs);
   }
 
-  static async create(cfg: AppConfig): Promise<PoseTracker> {
+  /** video を渡すと、新しいフレームが届くたびに自動で認識を始める（対応ブラウザのみ） */
+  static async create(cfg: AppConfig, video?: HTMLVideoElement): Promise<PoseTracker> {
+    const tracker = await PoseTracker.createBackend(cfg);
+    if (video) tracker.attach(video);
+    return tracker;
+  }
+
+  private static async createBackend(cfg: AppConfig): Promise<PoseTracker> {
     const base = new URL(import.meta.env.BASE_URL, location.href);
     const init: EngineInit = {
       wasmUrl: new URL(cfg.pose.wasmPath, base).href,
@@ -186,29 +199,59 @@ export class PoseTracker {
 
   /** 認識を止めて資源を解放する（設定を変えて作り直すときに使う） */
   dispose(): void {
+    this.disposed = true;
     this.backend.onResult = () => {};
     this.backend.dispose();
   }
 
-  /** 見失っていなければ最新の（平滑化済みの）姿勢を返す */
-  getPose(nowMs: number): PoseFrame | null {
-    if (!this.latest) return null;
-    if (nowMs - this.latest.timeMs > this.cfg.pose.lostAfterMs) return null;
-    return this.latest;
+  /**
+   * 見失っていなければ最新の（平滑化済みの）姿勢を返す。
+   * predict が true なら、撮影から今までの遅れのぶんだけ動きを先読みした位置にする。
+   */
+  getPose(nowMs: number, predict = true): PoseFrame | null {
+    const f = this.latest;
+    if (!f) return null;
+    if (nowMs - f.timeMs > this.cfg.pose.lostAfterMs) return null;
+    if (!predict) return f;
+    const joints = predictJoints(f, nowMs, this.cfg.prediction);
+    return joints === f.joints ? f : { ...f, joints };
   }
 
-  /** 描画ループから毎フレーム呼ぶ。認識を始めたら true */
+  /**
+   * カメラの新しいフレームが届くたびに認識を始めるようにする。
+   * 対応ブラウザでは実際の撮影時刻も取得でき、遅れを正確に測って予測に使える。
+   */
+  private attach(video: HTMLVideoElement): void {
+    if (!('requestVideoFrameCallback' in video)) return;
+    this.attached = true;
+    const onFrame = (now: number, meta: VideoFrameCallbackMetadata) => {
+      if (this.disposed) return;
+      // 撮影時刻が取得でき、かつ妥当な範囲（今より前で、古すぎない）ならそれを使う
+      const lag = meta.captureTime !== undefined ? now - meta.captureTime : NaN;
+      const known = lag >= 0 && lag <= 500;
+      this.stats.captureTimeKnown = known;
+      this.trySubmit(video, now, known ? now - lag : now - this.cfg.prediction.cameraLatencyMs);
+      video.requestVideoFrameCallback(onFrame);
+    };
+    video.requestVideoFrameCallback(onFrame);
+  }
+
+  /** 描画ループから毎フレーム呼ぶ。認識を始めたら true。フレーム通知を使える環境では何もしない */
   update(video: HTMLVideoElement, nowMs: number): boolean {
+    if (this.attached) return false;
+    if (video.currentTime === this.lastVideoTime) return false;
+    this.lastVideoTime = video.currentTime;
+    return this.trySubmit(video, nowMs, nowMs - this.cfg.prediction.cameraLatencyMs);
+  }
+
+  private trySubmit(video: HTMLVideoElement, nowMs: number, captureMs: number): boolean {
     if (this.backend.busy) return false;
     if (video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return false;
-    if (video.currentTime === this.lastVideoTime) return false;
     const minInterval = 1000 / this.cfg.pose.maxDetectFps;
-    // rAF の周期ゆらぎで1フレーム余計に待たないよう、少しだけ余裕を持たせる
+    // 周期のゆらぎで1フレーム余計に待たないよう、少しだけ余裕を持たせる
     if (nowMs - this.lastSubmitAt < minInterval - 3) return false;
-
-    this.lastVideoTime = video.currentTime;
     this.lastSubmitAt = nowMs;
-    this.backend.submit(video, nowMs);
+    this.backend.submit(video, captureMs);
     return true;
   }
 
@@ -242,6 +285,7 @@ export class PoseTracker {
       raw.push({ x: data[i * 3]!, y: data[i * 3 + 1]!, v: data[i * 3 + 2]! });
     }
     // 平滑化と時刻は「フレームを取り出した時刻」を基準にする
-    this.latest = { joints: this.smoother.apply(raw, captureMs / 1000), timeMs: captureMs };
+    const joints = this.smoother.apply(raw, captureMs / 1000);
+    this.latest = { joints, timeMs: captureMs, vel: this.smoother.velocity() };
   }
 }
