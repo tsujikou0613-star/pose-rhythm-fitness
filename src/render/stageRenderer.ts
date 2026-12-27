@@ -1,4 +1,5 @@
 import type { AppConfig } from '../config';
+import type { Target } from '../game/body';
 import { LM, TRACKED_POINTS, type Joint, type PoseFrame } from '../pose/landmarks';
 import { computeViewport, toScreen, type Point, type Viewport } from './viewport';
 
@@ -239,6 +240,62 @@ export class StageRenderer {
     });
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
+  }
+
+  /** 加算合成で光る輪を描く（ターゲットや進み具合の表示に使う） */
+  private glowRing(x: number, y: number, r: number, color: string, alpha: number, from = 0, to = Math.PI * 2): void {
+    const { ctx } = this;
+    const dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.strokeStyle = color;
+    ctx.lineCap = 'round';
+    // 太く薄い線と細く濃い線を重ねて、ぼかしの代わりにする（shadowBlur は重い）
+    for (const [width, a] of [
+      [10, 0.18],
+      [5, 0.35],
+      [2, 1],
+    ] as const) {
+      ctx.globalAlpha = alpha * a;
+      ctx.lineWidth = width * dpr;
+      ctx.beginPath();
+      ctx.arc(x, y, r, from, to);
+      ctx.stroke();
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+  }
+
+  /** ターゲット（判定円）を描く。draw() のあとに呼ぶ */
+  drawTargets(targets: readonly Target[], alpha = 1): void {
+    const { ctx, cfg, viewport: vp } = this;
+    for (const t of targets) {
+      const p = toScreen(vp, t.x, t.y, cfg.render.mirror);
+      const isFoot = t.kind === 'foot';
+      const color = isFoot ? cfg.render.footGlowColor : cfg.render.handGlowColor;
+      const r = (isFoot ? t.footRadius : t.handRadius) * vp.h;
+      ctx.globalAlpha = alpha * 0.1;
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      this.glowRing(p.x, p.y, r, color, alpha);
+    }
+  }
+
+  /**
+   * 進み具合（0〜1）を輪で描く。draw() のあとに呼ぶ。
+   * 中心は正規化座標、半径は映像の高さに対する割合。
+   */
+  drawProgress(nx: number, ny: number, radius: number, progress: number, color: string): void {
+    const { cfg, viewport: vp } = this;
+    const p = toScreen(vp, nx, ny, cfg.render.mirror);
+    const r = radius * vp.h;
+    this.glowRing(p.x, p.y, r, '#ffffff', 0.12);
+    if (progress > 0) {
+      const start = -Math.PI / 2;
+      this.glowRing(p.x, p.y, r, color, 1, start, start + Math.PI * 2 * Math.min(1, progress));
+    }
   }
 
   /** デバッグ用：映像の範囲と全関節点（色は信頼度：赤=低い、緑=高い） */

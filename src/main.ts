@@ -3,6 +3,11 @@ import { countCameraFrames, startCamera, stopCamera } from './camera';
 import { loadConfig, type AppConfig } from './config';
 import { BENCH_CASES, Benchmark, getGpuName, type BenchCase } from './debug/benchmark';
 import { DebugOverlay } from './debug/debugOverlay';
+import { Calibrator, type Calibration } from './game/calibration';
+import { HandsUpDetector } from './game/gesture';
+import { makePose } from './game/testPose';
+import { LM } from './pose/landmarks';
+import type { PoseFrame } from './pose/landmarks';
 import { PoseTracker } from './pose/poseTracker';
 import { StageRenderer } from './render/stageRenderer';
 import { canFullscreen, enterFullscreen, exitFullscreen, isFullscreen, isStandalone } from './util/fullscreen';
@@ -87,6 +92,11 @@ async function start(): Promise<void> {
   startButton.disabled = true;
   startButton.textContent = '準備中…';
   startError.hidden = true;
+  if (cfg.fakePose) {
+    startOverlay.hidden = true;
+    run(null);
+    return;
+  }
   try {
     // カメラの許可待ちとモデルの読み込みを並行して進める
     const [, tracker] = await Promise.all([
@@ -105,7 +115,13 @@ async function start(): Promise<void> {
   }
 }
 
-function run(initialTracker: PoseTracker): void {
+/** 合成した姿勢（9秒周期：立つ → 両手を上げる → 下ろす）。カメラなしでの動作確認用 */
+function fakePose(now: number): PoseFrame {
+  const t = now % 9000;
+  return { joints: makePose({ handsUp: t > 4500 && t < 6000 }), timeMs: now };
+}
+
+function run(initialTracker: PoseTracker | null): void {
   // 自動計測で作り直すことがあるので差し替え可能にしておく。切り替え中は null
   let tracker: PoseTracker | null = initialTracker;
   let camera = cfg.camera;
@@ -140,14 +156,72 @@ function run(initialTracker: PoseTracker): void {
     debug.benchNote = `GPU ${getGpuName().slice(0, 40)}`;
   }
 
+  // 画面の流れ：キャリブレーション → 待機（両手を上げて開始）→ 開始
+  type Scene =
+    | { name: 'calibrating' }
+    | { name: 'standby'; calib: Calibration; lostSince: number }
+    | { name: 'started'; calib: Calibration; since: number };
+  let scene: Scene = { name: 'calibrating' };
+  const calibrator = new Calibrator(cfg);
+  const handsUp = new HandsUpDetector(cfg);
+  const STARTED_MS = 3000;
+
+  /** 画面ごとの処理と描画。画面に大きく出す案内を返す */
+  const updateScene = (now: number, pose: PoseFrame | null): string => {
+    const aspect = video.videoHeight > 0 ? video.videoWidth / video.videoHeight : 0.75;
+    switch (scene.name) {
+      case 'calibrating': {
+        const s = calibrator.update(pose, aspect, now);
+        renderer.drawProgress(0.5, 0.5, 0.36, s.progress, cfg.render.handGlowColor);
+        if (s.result) {
+          scene = { name: 'standby', calib: s.result, lostSince: -1 };
+          handsUp.reset();
+        }
+        return s.message;
+      }
+      case 'standby': {
+        renderer.drawTargets(scene.calib.targets, 0.7);
+        if (!pose) {
+          // しばらく見失ったら、立ち位置が変わったとみなして測り直す
+          if (scene.lostSince < 0) scene.lostSince = now;
+          if (now - scene.lostSince > cfg.calibration.lostResetMs) {
+            calibrator.reset();
+            scene = { name: 'calibrating' };
+          }
+          return '体が映っていません';
+        }
+        scene.lostSince = -1;
+        const g = handsUp.update(pose.joints, now);
+        if (g.progress > 0) {
+          const r = scene.calib.body.shoulderWidth * 0.5;
+          for (const i of [LM.LEFT_WRIST, LM.RIGHT_WRIST]) {
+            const w = pose.joints[i]!;
+            renderer.drawProgress(w.x, w.y, r, g.progress, '#ffffff');
+          }
+        }
+        if (g.triggered) scene = { name: 'started', calib: scene.calib, since: now };
+        return '両手を上げてスタート';
+      }
+      case 'started': {
+        renderer.drawTargets(scene.calib.targets, 1);
+        if (now - scene.since > STARTED_MS) {
+          scene = { name: 'standby', calib: scene.calib, lostSince: -1 };
+          handsUp.reset();
+        }
+        return 'スタート！';
+      }
+    }
+  };
+
   const frame = (now: number) => {
     // 認識は Worker で動く。ここでは「次の認識を始めるか」を決めるだけ
     tracker?.update(video, now);
-    const pose = tracker?.getPose(now) ?? null;
+    const pose = cfg.fakePose ? fakePose(now) : (tracker?.getPose(now) ?? null);
 
-    renderer.draw(pose, video.videoWidth, video.videoHeight);
+    renderer.draw(pose, video.videoWidth || 480, video.videoHeight || 640);
     bench?.tick(now, tracker, pose, video);
-    setStatus(bench ? bench.message : pose ? '' : '体が映っていません');
+    // 性能の計測中はゲームの流れを止め、計測の案内だけを出す
+    setStatus(bench ? bench.message : updateScene(now, pose));
     debug?.update(now, tracker?.stats ?? null, pose, video, renderer.width, renderer.height);
 
     requestAnimationFrame(frame);

@@ -1,0 +1,53 @@
+import { LANDMARK_COUNT, LM, type Joint } from '../pose/landmarks';
+
+// テスト用の合成ポーズ。腕を下ろして正面を向いて立っている人を作る。
+
+export interface PoseOptions {
+  /** 体の中心の x（正規化座標） */
+  cx?: number;
+  /** 鼻の y と、鼻から足首までの高さ（正規化座標） */
+  top?: number;
+  height?: number;
+  aspect?: number;
+  /** 両手を頭の上に上げる */
+  handsUp?: boolean;
+}
+
+export function makePose(opts: PoseOptions = {}): Joint[] {
+  const { cx = 0.5, top = 0.3, height = 0.5, aspect = 0.75, handsUp = false } = opts;
+  const j: Joint[] = Array.from({ length: LANDMARK_COUNT }, () => ({ x: cx, y: top, v: 0.9 }));
+  // 横方向の長さは「映像の高さ = 1」の単位で決め、正規化座標にするとき aspect で割る
+  const set = (i: number, dx: number, dy: number) => {
+    j[i] = { x: cx + (dx * height) / aspect, y: top + dy * height, v: 0.95 };
+  };
+  const sw = 0.12; // 肩幅の半分
+  set(LM.NOSE, 0, 0);
+  set(LM.LEFT_EAR, 0.04, 0);
+  set(LM.RIGHT_EAR, -0.04, 0);
+  set(LM.LEFT_SHOULDER, sw, 0.14);
+  set(LM.RIGHT_SHOULDER, -sw, 0.14);
+  if (handsUp) {
+    set(LM.LEFT_ELBOW, sw + 0.02, -0.03);
+    set(LM.RIGHT_ELBOW, -sw - 0.02, -0.03);
+    set(LM.LEFT_WRIST, sw + 0.02, -0.2);
+    set(LM.RIGHT_WRIST, -sw - 0.02, -0.2);
+  } else {
+    set(LM.LEFT_ELBOW, sw + 0.02, 0.31);
+    set(LM.RIGHT_ELBOW, -sw - 0.02, 0.31);
+    set(LM.LEFT_WRIST, sw + 0.03, 0.48);
+    set(LM.RIGHT_WRIST, -sw - 0.03, 0.48);
+  }
+  set(LM.LEFT_HIP, 0.08, 0.5);
+  set(LM.RIGHT_HIP, -0.08, 0.5);
+  set(LM.LEFT_KNEE, 0.08, 0.75);
+  set(LM.RIGHT_KNEE, -0.08, 0.75);
+  set(LM.LEFT_ANKLE, 0.08, 1);
+  set(LM.RIGHT_ANKLE, -0.08, 1);
+  return j;
+}
+
+export function hide(j: Joint[], ...indices: number[]): Joint[] {
+  const out = j.map((p) => ({ ...p }));
+  for (const i of indices) out[i]!.v = 0.1;
+  return out;
+}

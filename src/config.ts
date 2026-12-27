@@ -10,6 +10,8 @@ export interface AppConfig {
   benchmark: boolean;
   /** 全身が映るのを待たずに計測を始める（PC での動作確認用） */
   benchmarkNow: boolean;
+  /** カメラを使わず、合成した姿勢で動かす（カメラのない環境での動作確認用） */
+  fakePose: boolean;
   camera: {
     /** カメラに要求する解像度（横長基準）。縦持ちでは端末側で縦横が入れ替わる */
     width: number;
@@ -37,6 +39,39 @@ export interface AppConfig {
     /** 速度に応じてカットオフを上げる係数。大きいほど速い動きの遅延が減る */
     beta: number;
     dCutoff: number;
+  };
+  calibration: {
+    /** 条件を満たした状態をこの時間（ms）続けると完了 */
+    holdMs: number;
+    /** 条件を一瞬外しただけでやり直しにならないための猶予（ms） */
+    graceMs: number;
+    /** 両手首・両足首・頭に必要な信頼度 */
+    minVisibility: number;
+    /** 映像の端からこの割合より内側に、体とターゲットが収まっている必要がある */
+    frameMargin: number;
+    /** 体の高さ（頭〜足首）が映像の高さに占める最小の割合。これより小さいと「近づいて」 */
+    minBodyHeight: number;
+    /** 待機中にこの時間（ms）体を見失ったら、キャリブレーションからやり直す */
+    lostResetMs: number;
+  };
+  gesture: {
+    /** 両手を上げた状態をこの時間（ms）続けると成立 */
+    holdMs: number;
+    graceMs: number;
+  };
+  /** ターゲットの配置。長さは体格（腕・脚の長さ、肩幅）に対する比率 */
+  targets: {
+    /** 手のターゲットまでの距離（腕の長さ×この値、肩から） */
+    handReach: number;
+    /** 手のターゲットの方向。真上を0度として外側へ傾ける角度。左右対称に置く */
+    handAnglesDeg: number[];
+    /** 足のターゲットの横位置（脚の長さ×この値、腰の中心から） */
+    footSide: number;
+    /** 足のターゲットの高さ（脚の長さ×この値だけ床から上） */
+    footLift: number;
+    /** 判定円の半径（肩幅×この値）。足は手より大きくする */
+    handRadius: number;
+    footRadius: number;
   };
   render: {
     /** 描画解像度の上限（devicePixelRatio の上限）。負荷を抑える */
@@ -75,6 +110,7 @@ export function loadConfig(search: string): AppConfig {
     debug: debugRaw !== null && debugRaw !== '0',
     benchmark: p.get('bench') === '1' || p.get('bench') === 'now',
     benchmarkNow: p.get('bench') === 'now',
+    fakePose: p.get('fake') === '1',
     camera: {
       width: num(p, 'w', 640),
       height: num(p, 'h', 480),
@@ -95,6 +131,26 @@ export function loadConfig(search: string): AppConfig {
       minCutoff: 1.5,
       beta: 8,
       dCutoff: 1,
+    },
+    calibration: {
+      holdMs: 2500,
+      graceMs: 300,
+      minVisibility: 0.5,
+      frameMargin: 0.02,
+      minBodyHeight: 0.3,
+      lostResetMs: 3000,
+    },
+    gesture: {
+      holdMs: 700,
+      graceMs: 200,
+    },
+    targets: {
+      handReach: 0.9,
+      handAnglesDeg: [8, 50, 92],
+      footSide: 0.75,
+      footLift: 0.08,
+      handRadius: 0.4,
+      footRadius: 0.65,
     },
     render: {
       maxDpr: num(p, 'dpr', 1.5),
