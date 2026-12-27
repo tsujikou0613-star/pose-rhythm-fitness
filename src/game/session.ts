@@ -1,7 +1,7 @@
 import type { AppConfig } from '../config';
 import { TRACKED_POINTS, type PoseFrame } from '../pose/landmarks';
 import type { Target } from './body';
-import type { Chart, Note } from './chart';
+import { flattenNotes, type Chart, type FlatNote, type Note } from './chart';
 import { Judge, type Grade, type JudgeEvent, type LimbPoint } from './judge';
 import { ScoreKeeper, type ScoreSummary } from './score';
 
@@ -21,13 +21,25 @@ export interface VisibleNote {
   progress: number;
 }
 
+/** 画面に出すスワイプ（始点から終点へ手を動かすロングノーツ） */
+export interface VisibleSlide {
+  from: number;
+  to: number;
+  /** 0 で始点、1 で終点。始まる前は負 */
+  progress: number;
+  /** 始点がもう判定されたか（されたあとは、動く玉だけを追えばよい） */
+  started: boolean;
+}
+
 export class PlaySession {
   readonly score: ScoreKeeper;
   readonly effects: HitEffect[] = [];
   /** まだ取り出されていない判定（効果音を鳴らす側が takeGrades で受け取る） */
   private newGrades: Grade[] = [];
   private readonly judge: Judge;
-  private readonly notes: readonly Note[];
+  /** 判定の単位に分けたノーツ（スワイプは始点と終点の2つ） */
+  private readonly notes: readonly FlatNote[];
+  private readonly slides: { note: Note; head: number; tail: number }[] = [];
   private lastPoseTimeMs = -1;
   private lastSampleTime = -Infinity;
   /** これより前のノーツは描く必要がない */
@@ -39,9 +51,15 @@ export class PlaySession {
     aspect: number,
     private readonly cfg: AppConfig,
   ) {
-    this.notes = chart.notes;
-    this.judge = new Judge(chart.notes, targets, aspect, cfg.judge);
-    this.score = new ScoreKeeper(chart.notes.length, cfg.score);
+    this.notes = flattenNotes(chart.notes);
+    chart.notes.forEach((note, source) => {
+      if (note.slideTo === undefined) return;
+      const head = this.notes.findIndex((f) => f.source === source && f.part === 'head');
+      const tail = this.notes.findIndex((f) => f.source === source && f.part === 'tail');
+      this.slides.push({ note, head, tail });
+    });
+    this.judge = new Judge(this.notes, targets, aspect, cfg.judge);
+    this.score = new ScoreKeeper(this.notes.length, cfg.score);
   }
 
   /**
@@ -95,7 +113,25 @@ export class PlaySession {
       const n = this.notes[i]!;
       if (n.time - approach > songNow) break;
       if (this.judge.grades[i] !== null) continue;
+      if (n.part === 'tail') continue; // スワイプの終点は visibleSlides が描く
       out.push({ target: n.target, progress: 1 - (n.time - songNow) / approach });
+    }
+    return out;
+  }
+
+  /** いま画面に出すスワイプ（終点がまだ判定されていないもの） */
+  visibleSlides(songNow: number): VisibleSlide[] {
+    const approach = this.cfg.noteApproachSec;
+    const out: VisibleSlide[] = [];
+    for (const s of this.slides) {
+      if (s.note.time - approach > songNow) break;
+      if (this.judge.grades[s.tail] !== null) continue;
+      out.push({
+        from: s.note.target,
+        to: s.note.slideTo!,
+        progress: (songNow - s.note.time) / s.note.slideSec!,
+        started: this.judge.grades[s.head] !== null,
+      });
     }
     return out;
   }

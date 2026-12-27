@@ -14,6 +14,36 @@ export interface Note {
   /** 曲の先頭からの秒数。この時刻にターゲットへ到達する */
   time: number;
   target: number;
+  /**
+   * スワイプ（ロングノーツ）のとき、行き先のターゲット番号と、そこへ着くまでの秒数。
+   * time に target で始まり、time + slideSec に slideTo へ着くように手を動かす。
+   */
+  slideTo?: number;
+  slideSec?: number;
+}
+
+/** 判定の単位に分けたノーツ。スワイプは始点（head）と終点（tail）の2つになる */
+export interface FlatNote {
+  time: number;
+  target: number;
+  /** もとの譜面での番号 */
+  source: number;
+  part: 'tap' | 'head' | 'tail';
+}
+
+/** 譜面を判定の単位に分け、時刻の順に並べる */
+export function flattenNotes(notes: readonly Note[]): FlatNote[] {
+  const out: FlatNote[] = [];
+  notes.forEach((n, source) => {
+    if (n.slideTo === undefined || n.slideSec === undefined) {
+      out.push({ time: n.time, target: n.target, source, part: 'tap' });
+    } else {
+      out.push({ time: n.time, target: n.target, source, part: 'head' });
+      out.push({ time: n.time + n.slideSec, target: n.slideTo, source, part: 'tail' });
+    }
+  });
+  // 同じ時刻のものは元の順を保つ（sort は安定）
+  return out.sort((a, b) => a.time - b.time);
 }
 
 export interface Chart {
@@ -35,12 +65,14 @@ export interface Difficulty {
   lowerShare: number;
   /** 盛り上がる小節の頭を、両手同時のノーツにする確率 */
   doubleRate: number;
+  /** 小節の頭を、スワイプ（ターゲットからターゲットへ手を動かすロングノーツ）にする確率 */
+  slideRate: number;
 }
 
 export const DIFFICULTIES: Record<DifficultyId, Difficulty> = {
-  easy: { label: 'やさしい', intervalSec: 1.3, lowerShare: 0.25, doubleRate: 0 },
-  normal: { label: 'ふつう', intervalSec: 0.85, lowerShare: 0.3, doubleRate: 0.15 },
-  hard: { label: 'はげしい', intervalSec: 0.58, lowerShare: 0.35, doubleRate: 0.25 },
+  easy: { label: 'やさしい', intervalSec: 1.3, lowerShare: 0.25, doubleRate: 0, slideRate: 0.12 },
+  normal: { label: 'ふつう', intervalSec: 0.85, lowerShare: 0.3, doubleRate: 0.15, slideRate: 0.2 },
+  hard: { label: 'はげしい', intervalSec: 0.58, lowerShare: 0.35, doubleRate: 0.25, slideRate: 0.25 },
 };
 
 /** 安全制約。時間はすべて秒 */
@@ -88,7 +120,11 @@ const isFoot = (m: TargetMove) => m === 'step' || m === 'raise';
 const EPS = 1e-6;
 
 /** これまでに置いたノーツに対して、新しいノーツが安全制約を満たすか。満たさなければ理由を返す */
-export function checkPlacement(placed: readonly Note[], note: Note, rules: SafetyRules): string | null {
+export function checkPlacement(
+  placed: readonly { time: number; target: number }[],
+  note: { time: number; target: number },
+  rules: SafetyRules,
+): string | null {
   const info = TARGET_TABLE[note.target];
   if (!info) return `ターゲット番号 ${note.target} は存在しない`;
 
@@ -130,7 +166,21 @@ export function checkPlacement(placed: readonly Note[], note: Note, rules: Safet
 /** 譜面全体が安全制約を満たしているか調べ、違反の一覧を返す（空なら問題なし） */
 export function validateChart(chart: Chart, rules: SafetyRules): string[] {
   const problems: string[] = [];
-  const notes = chart.notes;
+  chart.notes.forEach((n, i) => {
+    if (n.slideTo === undefined) return;
+    const from = TARGET_TABLE[n.target];
+    const to = TARGET_TABLE[n.slideTo];
+    if (from?.move !== 'reach' || to?.move !== 'reach' || n.slideTo === n.target) {
+      problems.push(`${i}: スワイプは、上段の手のターゲットどうしを結ぶ`);
+    }
+    if (!(n.slideSec !== undefined && n.slideSec > 0)) problems.push(`${i}: スワイプの長さがない`);
+    const end = n.time + (n.slideSec ?? 0);
+    if (chart.notes.some((m) => m !== n && m.time > n.time - EPS && m.time < end + EPS)) {
+      problems.push(`${i}: スワイプの途中に別のノーツがある`);
+    }
+  });
+  // スワイプは始点と終点に分けて、ふつうのノーツと同じ決まりを確かめる
+  const notes = flattenNotes(chart.notes);
   for (let i = 0; i < notes.length; i++) {
     const n = notes[i]!;
     if (i > 0 && n.time < notes[i - 1]!.time - EPS) problems.push(`${i}: 時刻の順に並んでいない`);
@@ -178,6 +228,16 @@ const HAND_PATTERNS: ((i: number, h: number) => number)[] = [
   (i) => [0, 2, 1, 3][i % 4]!,
 ];
 
+/** スワイプの始点と終点の組（0〜3：右上,左上,右横,左横）。同じ側の上下と、頭上の左右 */
+const SLIDES: [number, number][] = [
+  [2, 0],
+  [3, 1],
+  [0, 2],
+  [1, 3],
+  [0, 1],
+  [1, 0],
+];
+
 function median(values: number[]): number {
   const s = [...values].sort((a, b) => a - b);
   return s.length === 0 ? 0 : s[Math.floor(s.length / 2)]!;
@@ -211,10 +271,30 @@ export function generateChart(analysis: TrackAnalysis, opts: ChartOptions): Char
   let footSide = rng() < 0.5 ? 0 : 1; // 0: 右, 1: 左
   let rhythm: number[] = RHYTHMS[2]![0]!;
 
+  // 安全制約は、スワイプを始点と終点に分けた並びで確かめる
+  const flat: { time: number; target: number }[] = [];
+  /** スワイプの終点の時刻。それまでは別のノーツを置かない */
+  let busyUntil = -Infinity;
+  // スワイプは2拍かける。遅い曲では長くなりすぎるので1拍にする
+  const slideSec = beatSec * 2 <= 1.4 ? beatSec * 2 : beatSec;
+
   const place = (time: number, target: number): boolean => {
     const n = { time, target };
-    if (checkPlacement(notes, n, safety) !== null) return false;
+    if (checkPlacement(flat, n, safety) !== null) return false;
     notes.push(n);
+    flat.push(n);
+    return true;
+  };
+
+  const placeSlide = (time: number): boolean => {
+    const [from, to] = SLIDES[Math.floor(rng() * SLIDES.length)]!;
+    const head = { time, target: from };
+    const tail = { time: time + slideSec, target: to };
+    if (checkPlacement(flat, head, safety) !== null) return false;
+    if (checkPlacement([...flat, head], tail, safety) !== null) return false;
+    notes.push({ time, target: from, slideTo: to, slideSec });
+    flat.push(head, tail);
+    busyUntil = tail.time;
     return true;
   };
 
@@ -251,6 +331,12 @@ export function generateChart(analysis: TrackAnalysis, opts: ChartOptions): Char
         if (half === 1 && beat.offbeat < 0.3) continue;
         const time = beat.time + (half * beatSec) / 2;
         if (time < opts.leadInSec || time > endTime) continue;
+        if (time <= busyUntil + EPS) continue; // スワイプの途中
+
+        // 小節の頭を、ときどきスワイプにする
+        if (beat.indexInBar === 0 && half === 0 && time + slideSec <= endTime && rng() < diff.slideRate) {
+          if (placeSlide(time)) continue;
+        }
 
         // 下半身のノーツは拍の頭、それも 1 拍目と 3 拍目に置く（リズムを取りやすい位置）
         const strong = half === 0 && beat.indexInBar % 2 === 0;

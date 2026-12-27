@@ -134,6 +134,35 @@ describe('generateChart', () => {
     }
   });
 
+  it('スワイプ：上段の手のターゲットどうしを結び、途中に別のノーツを置かない', () => {
+    for (const d of ['easy', 'normal', 'hard'] as const) {
+      const notes = generateChart(song(120, 60), opts(d)).notes;
+      const slides = notes.filter((n) => n.slideTo !== undefined);
+      expect(slides.length, d).toBeGreaterThan(2);
+      expect(slides.length, d).toBeLessThan(notes.length * 0.2);
+      for (const s of slides) {
+        expect(TARGET_TABLE[s.target]!.move).toBe('reach');
+        expect(TARGET_TABLE[s.slideTo!]!.move).toBe('reach');
+        expect(s.slideTo).not.toBe(s.target);
+        expect(s.slideSec).toBeGreaterThan(0.4);
+        expect(s.slideSec).toBeLessThan(1.5);
+        const end = s.time + s.slideSec!;
+        expect(notes.filter((n) => n !== s && n.time >= s.time && n.time <= end + 1e-6)).toEqual([]);
+      }
+    }
+  });
+
+  it('validateChart は、スワイプの途中に別のノーツがある譜面を見つける', () => {
+    const chart = {
+      notes: [
+        { time: 5, target: 2, slideTo: 0, slideSec: 1 },
+        { time: 5.5, target: 1 },
+      ],
+    };
+    expect(validateChart(chart, DEFAULT_SAFETY)).not.toEqual([]);
+    expect(validateChart({ notes: [chart.notes[0]!] }, DEFAULT_SAFETY)).toEqual([]);
+  });
+
   it('裏拍に音のない曲では、裏拍にノーツを置かない', () => {
     const analysis = makeGridAnalysis(100, 40, () => 0.9, 0, 0);
     const beat = 60 / 100;

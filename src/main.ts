@@ -466,6 +466,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         if (beat && nextBeat && songNow >= beat.time) {
           renderer.drawBeatPulse(origin, (songNow - beat.time) / (nextBeat.time - beat.time), beat.indexInBar === 0);
         }
+        renderer.drawSlides(calib.targets, origin, session.visibleSlides(songNow));
         renderer.drawNotes(calib.targets, origin, session.visibleNotes(songNow));
         renderer.drawEffects(
           calib.targets,

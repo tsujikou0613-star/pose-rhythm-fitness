@@ -67,9 +67,19 @@ export function poseForNotes(
 ): Joint[] {
   const joints = makePose();
   notes.forEach((n, i) => {
-    if (Math.abs(n.time - t) > reach || skip(i)) return;
+    if (skip(i)) return;
     const tg = targets[n.target];
     if (!tg) return;
+    if (n.slideTo !== undefined && n.slideSec !== undefined) {
+      // スワイプ：始点の側の手で、始点から終点へ一定の速さで動かす
+      const to = targets[n.slideTo];
+      if (!to || t < n.time - reach || t > n.time + n.slideSec + reach) return;
+      const s = Math.max(0, Math.min(1, (t - n.time) / n.slideSec));
+      const wrist = tg.side === 'left' ? LM.LEFT_WRIST : LM.RIGHT_WRIST;
+      joints[wrist] = { x: tg.x + (to.x - tg.x) * s, y: tg.y + (to.y - tg.y) * s, v: 0.9 };
+      return;
+    }
+    if (Math.abs(n.time - t) > reach) return;
     const left = tg.side === 'left';
     const index = tg.kind === 'foot' ? (left ? LM.LEFT_ANKLE : LM.RIGHT_ANKLE) : left ? LM.LEFT_WRIST : LM.RIGHT_WRIST;
     joints[index] = { x: tg.x, y: tg.y, v: 0.9 };

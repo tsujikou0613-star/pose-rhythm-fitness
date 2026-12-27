@@ -348,6 +348,88 @@ export class StageRenderer {
     ctx.globalAlpha = 1;
   }
 
+  /**
+   * スワイプ（ターゲットからターゲットへ手を動かすロングノーツ）を描く。drawNotes の前に呼ぶ。
+   * 始点から終点へ、体の外側へふくらむ帯を引き、その上を玉が進む。progress が 1 で終点に着く。
+   */
+  drawSlides(
+    targets: readonly Target[],
+    origin: { x: number; y: number },
+    slides: readonly { from: number; to: number; progress: number }[],
+  ): void {
+    const { ctx, cfg, viewport: vp } = this;
+    const o = toScreen(vp, origin.x, origin.y, cfg.render.mirror);
+    const dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
+    const color = cfg.render.handGlowColor;
+    for (const s of slides) {
+      const from = targets[s.from];
+      const to = targets[s.to];
+      if (!from || !to) continue;
+      const a = toScreen(vp, from.x, from.y, cfg.render.mirror);
+      const b = toScreen(vp, to.x, to.y, cfg.render.mirror);
+      const r = to.handRadius * vp.h;
+      // 腕は弧を描くので、帯も体の中心から遠ざかる向きにふくらませる
+      const mx = (a.x + b.x) / 2;
+      const my = (a.y + b.y) / 2;
+      const c = { x: mx + (mx - o.x) * 0.45, y: my + (my - o.y) * 0.45 };
+      const at = (k: number) => ({
+        x: (1 - k) * (1 - k) * a.x + 2 * (1 - k) * k * c.x + k * k * b.x,
+        y: (1 - k) * (1 - k) * a.y + 2 * (1 - k) * k * c.y + k * k * b.y,
+      });
+      const k = Math.max(0, Math.min(1, s.progress));
+      const fade = s.progress <= 1 ? 1 : Math.max(0, 1 - (s.progress - 1) * 3);
+
+      // 帯：これから通る部分を明るく、通りすぎた部分を暗く
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineCap = 'round';
+      ctx.strokeStyle = color;
+      const band = (k0: number, k1: number, width: number, alpha: number) => {
+        if (k1 <= k0) return;
+        ctx.globalAlpha = alpha * fade;
+        ctx.lineWidth = width;
+        ctx.beginPath();
+        const p0 = at(k0);
+        ctx.moveTo(p0.x, p0.y);
+        for (let i = 1; i <= 16; i++) {
+          const p = at(k0 + ((k1 - k0) * i) / 16);
+          ctx.lineTo(p.x, p.y);
+        }
+        ctx.stroke();
+      };
+      band(0, k, r * 1.1, 0.06);
+      band(k, 1, r * 1.1, 0.2);
+      band(k, 1, 3 * dpr, 0.7);
+
+      // 終点の輪と、向きを示す矢じり
+      this.glowRing(b.x, b.y, r, color, (0.45 + 0.55 * k) * fade);
+      const near = at(0.9);
+      const ang = Math.atan2(b.y - near.y, b.x - near.x);
+      const tip = at(0.97);
+      const head = r * 0.55;
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.8 * fade;
+      ctx.lineWidth = 3 * dpr;
+      ctx.strokeStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(tip.x - head * Math.cos(ang - 0.6), tip.y - head * Math.sin(ang - 0.6));
+      ctx.lineTo(tip.x, tip.y);
+      ctx.lineTo(tip.x - head * Math.cos(ang + 0.6), tip.y - head * Math.sin(ang + 0.6));
+      ctx.stroke();
+
+      // 動く玉。始まってから終点まで、これに手を合わせる
+      if (s.progress >= 0) {
+        const p = at(k);
+        const size = r;
+        ctx.globalAlpha = 0.9 * fade;
+        ctx.drawImage(this.handGlow, p.x - size * 1.3, p.y - size * 1.3, size * 2.6, size * 2.6);
+        this.glowRing(p.x, p.y, size, '#ffffff', 0.9 * fade);
+      }
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.lineCap = 'butt';
+  }
+
   /** 判定の演出（ヒットの輪と文字）。age は発生からの秒数 */
   drawEffects(
     targets: readonly Target[],
