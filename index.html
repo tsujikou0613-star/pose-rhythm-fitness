@@ -8,6 +8,14 @@
     />
     <meta name="theme-color" content="#05060d" />
     <title>Pose Rhythm Fitness</title>
+    <!-- ホーム画面に追加すると、ブラウザの枠なし（全画面）で起動できる -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="/icons/icon-192.png" />
+    <link rel="apple-touch-icon" href="/icons/icon-180.png" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="PoseRhythm" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
@@ -24,6 +32,13 @@
       <p class="note">カメラ映像は端末の中だけで処理され、外部には送信されません。</p>
       <button id="startButton" type="button">タップしてスタート</button>
       <p id="startError" class="error" hidden></p>
+      <p id="installHint" class="note" hidden>
+        共有メニューの「ホーム画面に追加」からアイコンを作ると、次回から全画面で起動できます。
+      </p>
+      <div class="options">
+        <label><input id="optDebug" type="checkbox" /> デバッグ表示</label>
+        <label><input id="optBench" type="checkbox" /> 性能を計測する（約1分）</label>
+      </div>
       <p id="buildId" class="build"></p>
     </div>
 

@@ -73,7 +73,7 @@ export function loadConfig(search: string): AppConfig {
 
   return {
     debug: debugRaw !== null && debugRaw !== '0',
-    benchmark: p.get('bench') !== '0',
+    benchmark: p.get('bench') === '1' || p.get('bench') === 'now',
     benchmarkNow: p.get('bench') === 'now',
     camera: {
       width: num(p, 'w', 640),

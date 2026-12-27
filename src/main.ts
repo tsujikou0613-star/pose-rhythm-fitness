@@ -5,12 +5,29 @@ import { BENCH_CASES, Benchmark, getGpuName, type BenchCase } from './debug/benc
 import { DebugOverlay } from './debug/debugOverlay';
 import { PoseTracker } from './pose/poseTracker';
 import { StageRenderer } from './render/stageRenderer';
+import { canFullscreen, enterFullscreen, exitFullscreen, isFullscreen, isStandalone } from './util/fullscreen';
 import { keepScreenAwake } from './util/wakeLock';
 
 function el<T extends HTMLElement>(id: string): T {
   const e = document.getElementById(id);
   if (!e) throw new Error(`#${id} が見つかりません`);
   return e as T;
+}
+
+// 保存できない環境（プライベートブラウズなど）でも動くようにする
+function readFlag(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+function writeFlag(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, value ? '1' : '0');
+  } catch {
+    // 保存できなくても遊べる
+  }
 }
 
 const cfg = loadConfig(location.search);
@@ -23,7 +40,32 @@ const startError = el<HTMLParagraphElement>('startError');
 
 el('buildId').textContent = `build ${__BUILD_ID__}`;
 
+const optDebug = el<HTMLInputElement>('optDebug');
+const optBench = el<HTMLInputElement>('optBench');
+const DEBUG_KEY = 'prf.debug';
+
+// デバッグ表示は開始画面のチェックで切り替える（端末に保存）。URL の ?debug=1 でも有効になる。
+// ホーム画面から起動すると URL パラメータを付けられないため、画面上で選べるようにしている。
+optDebug.checked = cfg.debug || readFlag(DEBUG_KEY);
+optBench.checked = cfg.benchmark;
+optBench.addEventListener('change', () => {
+  if (optBench.checked) optDebug.checked = true;
+});
+optDebug.addEventListener('change', () => {
+  if (!optDebug.checked) optBench.checked = false;
+});
+
+// ブラウザのタブ内で開いているときだけ、ホーム画面への追加を案内する
+el('installHint').hidden = isStandalone();
+
 const renderer = new StageRenderer(canvas, cfg);
+
+// プレイ中に画面をタップすると全画面を切り替えられる（カメラの許可表示などで解除された場合の復帰用）
+canvas.addEventListener('click', () => {
+  if (!canFullscreen() || isStandalone()) return;
+  if (isFullscreen()) exitFullscreen();
+  else enterFullscreen();
+});
 
 function setStatus(text: string): void {
   if (statusEl.textContent !== text) statusEl.textContent = text;
@@ -36,6 +78,12 @@ startButton.addEventListener('click', () => {
 });
 
 async function start(): Promise<void> {
+  // 全画面化はタップの処理の中で（待ち時間をはさまずに）要求する必要がある
+  enterFullscreen();
+  cfg.debug = optDebug.checked;
+  cfg.benchmark = optBench.checked;
+  writeFlag(DEBUG_KEY, cfg.debug);
+
   startButton.disabled = true;
   startButton.textContent = '準備中…';
   startError.hidden = true;

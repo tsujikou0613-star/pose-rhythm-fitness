@@ -100,9 +100,31 @@ body {
   white-space: pre-wrap;
 }
 
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px 20px;
+  margin-top: 8px;
+  font-size: 14px;
+  opacity: 0.75;
+}
+
+.options label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 4px;
+}
+
+.options input {
+  width: 20px;
+  height: 20px;
+}
+
 .build {
   position: absolute;
-  bottom: 12px;
+  bottom: calc(12px + env(safe-area-inset-bottom));
   margin: 0;
   font: 12px ui-monospace, Consolas, monospace;
   opacity: 0.5;
@@ -112,7 +134,7 @@ body {
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 7%;
+  bottom: calc(7% + env(safe-area-inset-bottom));
   padding: 0 16px;
   text-align: center;
   font-size: clamp(22px, 7vw, 44px);
@@ -127,7 +149,7 @@ body {
 .debug {
   position: fixed;
   left: 0;
-  top: 0;
+  top: env(safe-area-inset-top);
   margin: 0;
   padding: 6px 8px;
   font: 13px/1.4 ui-monospace, Consolas, monospace;
