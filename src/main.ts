@@ -358,7 +358,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
     scene = {
       name: 'playing',
       calib,
-      session: new PlaySession(chart, calib.targets, calib.aspect, cfg),
+      session: new PlaySession(chart, calib.targets, calib.aspect, cfg, noteOrigin(calib.body)),
       track,
       chart,
       beatIndex: 0,
@@ -512,7 +512,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
   const fakeFrame = (now: number): PoseFrame => {
     if (scene.name === 'playing') {
       const t = player.songTimeAt(now) - cfg.judgeOffsetMs / 1000;
-      return { joints: poseForNotes(scene.chart.notes, scene.calib.targets, t, 0.12, (i) => i % 7 === 6), timeMs: now };
+      return { joints: poseForNotes(scene.chart.notes, scene.calib.targets, t, 0.12, (i) => i % 7 === 6, noteOrigin(scene.calib.body)), timeMs: now };
     }
     return fakePose(now);
   };

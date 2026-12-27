@@ -2,14 +2,16 @@ import { describe, expect, it } from 'vitest';
 import { renderBeat } from '../audio/beatSynth';
 import { loadConfig } from '../config';
 import type { PoseFrame } from '../pose/landmarks';
-import { layoutTargets, measureBody } from './body';
+import { layoutTargets, measureBody, noteOrigin } from './body';
 import { DIFFICULTIES, flattenNotes, generateChart, type Chart } from './chart';
 import { PlaySession } from './session';
 import { makePose, poseForNotes } from './testPose';
 
 const cfg = loadConfig('');
 const ASPECT = 0.75;
-const targets = layoutTargets(measureBody(makePose(), ASPECT), ASPECT, cfg.targets);
+const body = measureBody(makePose(), ASPECT);
+const targets = layoutTargets(body, ASPECT, cfg.targets);
+const origin = noteOrigin(body);
 const analysis = renderBeat({ bpm: 120, sampleRate: 2000 }).analysis;
 
 function chartOf(difficulty: 'easy' | 'normal' | 'hard'): Chart {
@@ -27,7 +29,7 @@ const playerPose = (chart: Chart, t: number, reach: number, lateSec: number) =>
 
 /** fps 回/秒で姿勢を撮影し、delaySec 遅れて届く環境でプレイする */
 function play(chart: Chart, fps: number, delaySec: number, lateSec = 0) {
-  const s = new PlaySession(chart, targets, ASPECT, cfg);
+  const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
   const pending: { arrive: number; pose: PoseFrame; capture: number }[] = [];
   let nextCapture = 0;
   for (let now = 0; now < analysis.duration + 1; now += 1 / 60) {
@@ -90,7 +92,7 @@ describe('PlaySession（譜面・判定・スコアの通し）', () => {
   it('スワイプは、始点と終点をそれぞれ判定する', () => {
     const chart: Chart = { notes: [{ time: 2, target: 2, slideTo: 0, slideSec: 1 }] };
     const run = (pose: (t: number) => ReturnType<typeof makePose>) => {
-      const s = new PlaySession(chart, targets, ASPECT, cfg);
+      const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
       for (let now = 0; now < 5; now += 1 / 30) {
         s.feedPose({ joints: pose(now), timeMs: now * 1000 }, now);
         s.update(now);
@@ -105,9 +107,53 @@ describe('PlaySession（譜面・判定・スコアの通し）', () => {
     expect([headOnly.perfect, headOnly.miss]).toEqual([1, 1]);
   });
 
+  it('スワイプは、玉に合わせてなぞらないと終点が取れない', () => {
+    const chart: Chart = { notes: [{ time: 2, target: 2, slideTo: 0, slideSec: 1 }] };
+    const run = (handAt: (t: number) => number | null) => {
+      const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
+      for (let now = 0; now < 5; now += 1 / 30) {
+        const target = handAt(now);
+        const notes = target === null ? [] : [{ time: now, target }];
+        s.feedPose({ joints: poseForNotes(notes, targets, now), timeMs: now * 1000 }, now);
+        s.update(now);
+      }
+      return s.summary();
+    };
+    // 始点で待ち、終わりぎわに終点へ飛ぶ
+    const jump = run((t) => (t < 1.8 ? null : t < 2.9 ? 2 : 0));
+    expect([jump.perfect, jump.miss]).toEqual([1, 1]);
+    // 始点を取ったら、すぐ終点へ行って待つ
+    const rush = run((t) => (t < 1.8 ? null : t < 2.1 ? 2 : 0));
+    expect([rush.perfect, rush.miss]).toEqual([1, 1]);
+    // 始点を取らず、終点にだけ手を置く
+    const tailOnly = run((t) => (t < 2.8 ? null : 0));
+    expect(tailOnly.miss).toBe(2);
+  });
+
+  it('スワイプは、腕をまっすぐ動かしても、弧を描いて動かしても取れる', () => {
+    const chart: Chart = { notes: [{ time: 2, target: 2, slideTo: 0, slideSec: 1 }] };
+    for (const o of [origin, undefined]) {
+      const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
+      for (let now = 0; now < 5; now += 1 / 30) {
+        s.feedPose({ joints: poseForNotes(chart.notes, targets, now, 0.12, () => false, o), timeMs: now * 1000 }, now);
+        s.update(now);
+      }
+      expect(s.summary().perfect).toBe(2);
+    }
+    // 少し早め・少し遅めになぞっても取れる
+    for (const late of [-0.15, 0.15]) {
+      const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
+      for (let now = 0; now < 5; now += 1 / 30) {
+        s.feedPose({ joints: poseForNotes(chart.notes, targets, now - late), timeMs: now * 1000 }, now);
+        s.update(now);
+      }
+      expect(s.summary().miss, String(late)).toBe(0);
+    }
+  });
+
   it('スワイプは、終点が判定されるまで画面に出る', () => {
     const chart: Chart = { notes: [{ time: 2, target: 2, slideTo: 0, slideSec: 1 }] };
-    const s = new PlaySession(chart, targets, ASPECT, cfg);
+    const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
     expect(s.visibleSlides(0)).toHaveLength(0);
     const before = s.visibleSlides(1.5);
     expect(before).toHaveLength(1);
@@ -121,7 +167,7 @@ describe('PlaySession（譜面・判定・スコアの通し）', () => {
 
   it('動かなければ全部 MISS で、スコアは 0', () => {
     const chart = chartOf('normal');
-    const s = new PlaySession(chart, targets, ASPECT, cfg);
+    const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
     for (let now = 0; now < analysis.duration + 1; now += 1 / 30) {
       s.feedPose({ joints: makePose(), timeMs: now * 1000 }, now);
       s.update(now);
@@ -134,14 +180,14 @@ describe('PlaySession（譜面・判定・スコアの通し）', () => {
 
   it('体を見失っていても、ノーツは時間切れで MISS になり、曲が終われる', () => {
     const chart = chartOf('easy');
-    const s = new PlaySession(chart, targets, ASPECT, cfg);
+    const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
     for (let now = 0; now < analysis.duration + 1; now += 1 / 30) s.update(now);
     expect(s.allJudged).toBe(true);
   });
 
   it('ノーツは到達の少し前から画面に出て、中心からターゲットへ進む', () => {
     const chart = chartOf('easy');
-    const s = new PlaySession(chart, targets, ASPECT, cfg);
+    const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
     const first = chart.notes[0]!;
     expect(s.visibleNotes(first.time - cfg.noteApproachSec - 0.1)).toHaveLength(0);
     const half = s.visibleNotes(first.time - cfg.noteApproachSec / 2);

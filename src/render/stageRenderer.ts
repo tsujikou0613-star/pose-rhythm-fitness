@@ -1,5 +1,5 @@
 import type { AppConfig } from '../config';
-import type { Target } from '../game/body';
+import { slidePoint, type Target } from '../game/body';
 import { LM, TRACKED_POINTS, type Joint, type PoseFrame } from '../pose/landmarks';
 import { computeViewport, toScreen, type Point, type Viewport } from './viewport';
 
@@ -358,24 +358,19 @@ export class StageRenderer {
     slides: readonly { from: number; to: number; progress: number }[],
   ): void {
     const { ctx, cfg, viewport: vp } = this;
-    const o = toScreen(vp, origin.x, origin.y, cfg.render.mirror);
     const dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
     const color = cfg.render.handGlowColor;
     for (const s of slides) {
       const from = targets[s.from];
       const to = targets[s.to];
       if (!from || !to) continue;
-      const a = toScreen(vp, from.x, from.y, cfg.render.mirror);
       const b = toScreen(vp, to.x, to.y, cfg.render.mirror);
       const r = to.handRadius * vp.h;
-      // 腕は弧を描くので、帯も体の中心から遠ざかる向きにふくらませる
-      const mx = (a.x + b.x) / 2;
-      const my = (a.y + b.y) / 2;
-      const c = { x: mx + (mx - o.x) * 0.45, y: my + (my - o.y) * 0.45 };
-      const at = (k: number) => ({
-        x: (1 - k) * (1 - k) * a.x + 2 * (1 - k) * k * c.x + k * k * b.x,
-        y: (1 - k) * (1 - k) * a.y + 2 * (1 - k) * k * c.y + k * k * b.y,
-      });
+      // 道筋は判定と同じもの（体の中心から遠ざかる向きにふくらむ曲線）
+      const at = (k: number) => {
+        const p = slidePoint(from, to, origin, k);
+        return toScreen(vp, p.x, p.y, cfg.render.mirror);
+      };
       const k = Math.max(0, Math.min(1, s.progress));
       const fade = s.progress <= 1 ? 1 : Math.max(0, 1 - (s.progress - 1) * 3);
 

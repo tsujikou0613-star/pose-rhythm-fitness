@@ -1,4 +1,4 @@
-import type { Target } from './body';
+import { slidePoint, type Target, type Vec } from './body';
 import type { Note } from './chart';
 import { LANDMARK_COUNT, LM, type Joint } from '../pose/landmarks';
 
@@ -64,6 +64,8 @@ export function poseForNotes(
   t: number,
   reach = 0.12,
   skip: (index: number) => boolean = () => false,
+  /** スワイプの道筋を決める中心。渡さなければ、始点と終点をまっすぐ結ぶ */
+  origin?: Vec,
 ): Joint[] {
   const joints = makePose();
   notes.forEach((n, i) => {
@@ -76,7 +78,8 @@ export function poseForNotes(
       if (!to || t < n.time - reach || t > n.time + n.slideSec + reach) return;
       const s = Math.max(0, Math.min(1, (t - n.time) / n.slideSec));
       const wrist = tg.side === 'left' ? LM.LEFT_WRIST : LM.RIGHT_WRIST;
-      joints[wrist] = { x: tg.x + (to.x - tg.x) * s, y: tg.y + (to.y - tg.y) * s, v: 0.9 };
+      const p = origin ? slidePoint(tg, to, origin, s) : { x: tg.x + (to.x - tg.x) * s, y: tg.y + (to.y - tg.y) * s };
+      joints[wrist] = { x: p.x, y: p.y, v: 0.9 };
       return;
     }
     if (Math.abs(n.time - t) > reach) return;

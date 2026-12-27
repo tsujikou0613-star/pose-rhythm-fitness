@@ -123,6 +123,26 @@ export function noteOrigin(body: BodyMeasure): Vec {
 }
 
 /**
+ * スワイプ（ターゲットからターゲットへ手を動かすロングノーツ）の道筋上の点。k が 0 で始点、1 で終点。
+ * 腕は弧を描くので、体の中心（origin）から遠ざかる向きにふくらむ曲線にする。
+ * 描画と判定で同じ道筋を使うため、ここで決める。座標は正規化座標。
+ */
+/** 道筋のふくらみ。腕を伸ばして弧を描く動きと、まっすぐ動かす動きの中間を通る大きさにしている */
+const SLIDE_BULGE = 0.3;
+
+export function slidePoint(from: Vec, to: Vec, origin: Vec, k: number): Vec {
+  const mx = (from.x + to.x) / 2;
+  const my = (from.y + to.y) / 2;
+  const cx = mx + (mx - origin.x) * SLIDE_BULGE;
+  const cy = my + (my - origin.y) * SLIDE_BULGE;
+  const u = 1 - k;
+  return {
+    x: u * u * from.x + 2 * u * k * cx + k * k * to.x,
+    y: u * u * from.y + 2 * u * k * cy + k * k * to.y,
+  };
+}
+
+/**
  * 体格と立ち位置からターゲットを配置する（画面座標では固定しない）。
  * ノーツは胴体の中心から放射状に流れるので、中心から見た方向が重ならないように広げて置く。
  *  - 手（上段）：左右の肩を中心に、腕の届く円弧上へ（上寄り・真横）
