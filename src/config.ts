@@ -1,6 +1,10 @@
 // 調整値はすべてここに集約する。
 // 一部は URL パラメータで上書きできる（README の「デバッグ」参照）。
 
+import type { DifficultyId, SafetyRules } from './game/chart';
+import type { JudgeConfig } from './game/judge';
+import type { ScoreConfig } from './game/score';
+
 export type Delegate = 'GPU' | 'CPU';
 export type FitMode = 'contain' | 'cover';
 
@@ -121,6 +125,24 @@ export interface AppConfig {
     handRadius: number;
     footRadius: number;
   };
+  judge: JudgeConfig;
+  score: ScoreConfig;
+  /** ノーツが中心からターゲットまで移動する時間（秒）。小さいほど速い */
+  noteApproachSec: number;
+  chart: {
+    difficulty: DifficultyId;
+    /** 曲の最初と最後の、ノーツを置かない時間（秒） */
+    leadInSec: number;
+    tailSec: number;
+    safety: SafetyRules;
+  };
+  /** 内蔵ビートのテンポ */
+  bpm: number;
+  /**
+   * 判定タイミングの補正（ms）。正にすると、遅れて動いても合うようになる。
+   * スピーカーの音の遅れ（Bluetooth など）や、動き出しの癖を吸収する
+   */
+  judgeOffsetMs: number;
   render: {
     /** 描画解像度の上限（devicePixelRatio の上限）。負荷を抑える */
     maxDpr: number;
@@ -212,6 +234,36 @@ export function loadConfig(search: string): AppConfig {
       handRadius: 0.4,
       footRadius: 0.65,
     },
+    judge: {
+      windowSec: 0.25,
+      perfectSec: 0.11,
+      minVisibility: 0.4,
+      maxSegmentSec: 0.25,
+    },
+    score: {
+      perfectPoints: 100,
+      goodPoints: 50,
+      comboForMaxBonus: 40,
+      maxComboBonus: 2,
+    },
+    noteApproachSec: 1.3,
+    chart: {
+      difficulty: 'normal',
+      leadInSec: 4,
+      tailSec: 2,
+      safety: {
+        footSwitchSec: 0.9,
+        footRepeatSec: 0.45,
+        afterKickSec: 0.9,
+        squatRepeatSec: 1.0,
+        afterSquatSec: 0.7,
+        squatAfterFootSec: 0.7,
+        reachAfterSquatSec: 0.45,
+        minGapSec: 0.26,
+      },
+    },
+    bpm: 120,
+    judgeOffsetMs: 0,
     render: {
       maxDpr: num(p, 'dpr', 1.5),
       fit,

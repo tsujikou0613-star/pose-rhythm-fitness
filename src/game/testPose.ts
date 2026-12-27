@@ -1,3 +1,5 @@
+import type { Target } from './body';
+import type { Note } from './chart';
 import { LANDMARK_COUNT, LM, type Joint } from '../pose/landmarks';
 
 // テスト用の合成ポーズ。腕を下ろして正面を向いて立っている人を作る。
@@ -50,4 +52,27 @@ export function hide(j: Joint[], ...indices: number[]): Joint[] {
   const out = j.map((p) => ({ ...p }));
   for (const i of indices) out[i]!.v = 0.1;
   return out;
+}
+
+/**
+ * 譜面どおりに動く人の姿勢。時刻 t の前後 reach 秒にあるノーツのターゲットへ手足を置く。
+ * 右側のターゲットは右手・右足、左側は左手・左足で取る。skip が真を返したノーツは取らない。
+ */
+export function poseForNotes(
+  notes: readonly Note[],
+  targets: readonly Target[],
+  t: number,
+  reach = 0.12,
+  skip: (index: number) => boolean = () => false,
+): Joint[] {
+  const joints = makePose();
+  notes.forEach((n, i) => {
+    if (Math.abs(n.time - t) > reach || skip(i)) return;
+    const tg = targets[n.target];
+    if (!tg) return;
+    const left = tg.side === 'left';
+    const index = tg.kind === 'foot' ? (left ? LM.LEFT_ANKLE : LM.RIGHT_ANKLE) : left ? LM.LEFT_WRIST : LM.RIGHT_WRIST;
+    joints[index] = { x: tg.x, y: tg.y, v: 0.9 };
+  });
+  return joints;
 }

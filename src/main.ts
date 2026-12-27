@@ -1,4 +1,7 @@
 import './style.css';
+import { TrackPlayer } from './audio/player';
+import { BeatTrackSource } from './audio/sources';
+import type { Track, TrackSource } from './audio/track';
 import { countCameraFrames, startCamera, stopCamera } from './camera';
 import {
   TRACKING_PRESETS,
@@ -10,14 +13,19 @@ import {
 } from './config';
 import { BENCH_CASES, Benchmark, getGpuName, type BenchCase } from './debug/benchmark';
 import { DebugOverlay } from './debug/debugOverlay';
+import { noteOrigin } from './game/body';
 import { Calibrator, type Calibration } from './game/calibration';
+import { DIFFICULTIES, GeneratedChartSource, type Chart, type DifficultyId } from './game/chart';
 import { HandsUpDetector } from './game/gesture';
-import { makePose } from './game/testPose';
+import type { ScoreSummary } from './game/score';
+import { PlaySession } from './game/session';
+import { makePose, poseForNotes } from './game/testPose';
 import { LM } from './pose/landmarks';
 import type { PoseFrame } from './pose/landmarks';
 import { PoseTracker } from './pose/poseTracker';
 import { StageRenderer } from './render/stageRenderer';
 import { canFullscreen, enterFullscreen, exitFullscreen, isFullscreen, isStandalone } from './util/fullscreen';
+import { hashString } from './util/rng';
 import { keepScreenAwake } from './util/wakeLock';
 
 function el<T extends HTMLElement>(id: string): T {
@@ -75,6 +83,40 @@ for (const [value, preset] of Object.entries(TRACKING_PRESETS)) {
 const savedTracking = readText(TRACKING_KEY);
 optTracking.value = isTrackingPreset(savedTracking) ? savedTracking : cfg.tracking;
 
+// 遊び方の設定（難しさ・テンポ・判定タイミング）。端末に保存する
+const optDifficulty = el<HTMLSelectElement>('optDifficulty');
+const optBpm = el<HTMLSelectElement>('optBpm');
+const optOffset = el<HTMLInputElement>('optOffset');
+const optOffsetValue = el<HTMLOutputElement>('optOffsetValue');
+const DIFFICULTY_KEY = 'prf.difficulty';
+const BPM_KEY = 'prf.bpm';
+const OFFSET_KEY = 'prf.offset';
+
+for (const [value, d] of Object.entries(DIFFICULTIES)) optDifficulty.add(new Option(d.label, value));
+for (const bpm of [90, 100, 110, 120, 130, 140, 150]) optBpm.add(new Option(`${bpm} BPM`, String(bpm)));
+const savedDifficulty = readText(DIFFICULTY_KEY);
+optDifficulty.value = savedDifficulty && savedDifficulty in DIFFICULTIES ? savedDifficulty : cfg.chart.difficulty;
+const savedBpm = Number(readText(BPM_KEY));
+optBpm.value = String([...optBpm.options].some((o) => Number(o.value) === savedBpm) ? savedBpm : cfg.bpm);
+const savedOffset = Number(readText(OFFSET_KEY) ?? NaN);
+optOffset.value = String(Number.isFinite(savedOffset) ? savedOffset : cfg.judgeOffsetMs);
+const showOffset = () => {
+  const v = Number(optOffset.value);
+  optOffsetValue.textContent = `${v > 0 ? '+' : ''}${v} ms`;
+};
+optOffset.addEventListener('input', showOffset);
+showOffset();
+
+/** 設定欄の値を cfg に反映して保存する */
+function applyPlaySettings(): void {
+  cfg.chart.difficulty = optDifficulty.value as DifficultyId;
+  cfg.bpm = Number(optBpm.value);
+  cfg.judgeOffsetMs = Number(optOffset.value);
+  writeText(DIFFICULTY_KEY, cfg.chart.difficulty);
+  writeText(BPM_KEY, String(cfg.bpm));
+  writeText(OFFSET_KEY, String(cfg.judgeOffsetMs));
+}
+
 // デバッグ表示は開始画面のチェックで切り替える（端末に保存）。URL の ?debug=1 でも有効になる。
 // ホーム画面から起動すると URL パラメータを付けられないため、画面上で選べるようにしている。
 optDebug.checked = cfg.debug || readFlag(DEBUG_KEY);
@@ -91,8 +133,20 @@ el('installHint').hidden = isStandalone();
 
 const renderer = new StageRenderer(canvas, cfg);
 
-// プレイ中に画面をタップすると全画面を切り替えられる（カメラの許可表示などで解除された場合の復帰用）
+// 音の再生。最初のタップの中で作る（ブラウザの決まりで、操作なしには音を出せない）
+let player: TrackPlayer | null = null;
+function resumeAudio(): void {
+  const ctx = player?.ctx;
+  if (ctx && ctx.state !== 'running') void ctx.resume().catch(() => {});
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') resumeAudio();
+});
+
+// 画面をタップすると、止まっていた音を再開し、全画面を切り替える
+// （カメラの許可表示などで全画面が解除された場合の復帰用）
 canvas.addEventListener('click', () => {
+  resumeAudio();
   if (!canFullscreen() || isStandalone()) return;
   if (isFullscreen()) exitFullscreen();
   else enterFullscreen();
@@ -103,14 +157,24 @@ function setStatus(text: string): void {
   statusEl.hidden = text === '';
 }
 
-// カメラと（将来の）音の再生には、最初に1回のタップが必要
+// カメラと音の再生には、最初に1回のタップが必要
+let started = false;
+/** 設定を開き直したときの「決定」の処理。run() が設定する */
+let onSettingsDone: (() => void) | null = null;
 startButton.addEventListener('click', () => {
-  void start();
+  if (started) onSettingsDone?.();
+  else void start();
 });
 
 async function start(): Promise<void> {
   // 全画面化はタップの処理の中で（待ち時間をはさまずに）要求する必要がある
   enterFullscreen();
+  if (!player) {
+    const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    player = new TrackPlayer(new Ctx());
+  }
+  resumeAudio();
+  applyPlaySettings();
   cfg.debug = optDebug.checked;
   cfg.benchmark = optBench.checked;
   writeFlag(DEBUG_KEY, cfg.debug);
@@ -122,7 +186,8 @@ async function start(): Promise<void> {
   startError.hidden = true;
   if (cfg.fakePose) {
     startOverlay.hidden = true;
-    run(null);
+    started = true;
+    run(null, player);
     return;
   }
   try {
@@ -133,7 +198,8 @@ async function start(): Promise<void> {
     ]);
     startOverlay.hidden = true;
     keepScreenAwake();
-    run(tracker);
+    started = true;
+    run(tracker, player);
   } catch (err) {
     console.error(err);
     startError.textContent = err instanceof Error ? err.message : String(err);
@@ -149,7 +215,7 @@ function fakePose(now: number): PoseFrame {
   return { joints: makePose({ handsUp: t > 4500 && t < 6000 }), timeMs: now };
 }
 
-function run(initialTracker: PoseTracker | null): void {
+function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
   // 自動計測で作り直すことがあるので差し替え可能にしておく。切り替え中は null
   let tracker: PoseTracker | null = initialTracker;
   let camera = cfg.camera;
@@ -184,15 +250,149 @@ function run(initialTracker: PoseTracker | null): void {
     debug.benchNote = `GPU ${getGpuName().slice(0, 40)}`;
   }
 
-  // 画面の流れ：キャリブレーション → 待機（両手を上げて開始）→ 開始
+  // ---- 曲と譜面 ----
+  // 「音源」（TrackSource）が音と拍の情報を用意し、「譜面の供給元」（ChartSource）が拍の情報から譜面を作る。
+  let track: Track | null = null;
+  let chart: Chart | null = null;
+  let trackMessage = '曲を準備中…';
+  let loadId = 0;
+
+  const makeChart = () => {
+    if (!track) return;
+    chart = new GeneratedChartSource({
+      difficulty: DIFFICULTIES[cfg.chart.difficulty],
+      safety: cfg.chart.safety,
+      seed: hashString(`${track.title}/${cfg.chart.difficulty}`),
+      leadInSec: cfg.chart.leadInSec,
+      tailSec: cfg.chart.tailSec,
+    }).create(track.analysis);
+  };
+
+  const loadTrack = async (source: TrackSource) => {
+    const id = ++loadId;
+    track = null;
+    chart = null;
+    trackMessage = '曲を準備中…';
+    try {
+      const t = await source.load(player.ctx, (m) => {
+        if (id === loadId) trackMessage = m;
+      });
+      if (id !== loadId) return;
+      track = t;
+      makeChart();
+    } catch (err) {
+      console.error(err);
+      if (id !== loadId) return;
+      trackMessage = err instanceof Error ? err.message : '曲を読み込めませんでした';
+    }
+  };
+  let loadedKey = `beat/${cfg.bpm}`;
+  void loadTrack(new BeatTrackSource(cfg.bpm));
+
+  // ---- 画面の部品 ----
+  const hud = el('hud');
+  const hudScore = el('hudScore');
+  const hudCombo = el('hudCombo');
+  const hudProgress = el('hudProgress');
+  const resultEl = el('result');
+  const corner = el<HTMLButtonElement>('cornerButton');
+  let shownScore = -1;
+  let shownCombo = -1;
+
+  const showResult = (r: ScoreSummary) => {
+    el('resultRank').textContent = r.rank;
+    el('resultScore').textContent = r.score.toLocaleString();
+    el('resultRate').textContent = `${Math.round(r.hitRate * 100)}%`;
+    el('resultCombo').textContent = String(r.maxCombo);
+    el('resultCounts').textContent = `${r.perfect} / ${r.good} / ${r.miss}`;
+    // ヒットしたタイミングが一方に偏っていたら、判定タイミングの補正を案内する
+    const hint = el('resultHint');
+    const ms = Math.round((r.meanErrorSec * 1000) / 10) * 10;
+    const hits = r.perfect + r.good;
+    hint.hidden = !(hits >= 10 && Math.abs(ms) >= 60);
+    if (!hint.hidden) {
+      const next = Math.max(-200, Math.min(400, cfg.judgeOffsetMs + ms));
+      hint.textContent = `タイミングが平均 ${Math.abs(ms)}ms ${ms > 0 ? '遅め' : '早め'}でした。設定（右上の⚙）の「判定タイミング」を ${next > 0 ? '+' : ''}${next} にすると合いやすくなります。`;
+    }
+    resultEl.hidden = false;
+  };
+
+  // 画面の流れ：キャリブレーション → 待機（両手を上げて開始）→ プレイ → リザルト（両手を上げてもう一度）
   type Scene =
     | { name: 'calibrating' }
     | { name: 'standby'; calib: Calibration; lostSince: number }
-    | { name: 'started'; calib: Calibration; since: number };
+    | { name: 'playing'; calib: Calibration; session: PlaySession; track: Track; chart: Chart; beatIndex: number; lostSince: number }
+    | { name: 'result'; calib: Calibration; since: number };
   let scene: Scene = { name: 'calibrating' };
   const calibrator = new Calibrator(cfg);
   const handsUp = new HandsUpDetector(cfg);
-  const STARTED_MS = 3000;
+  /** 両手を上げてから曲が始まるまでの秒数（カウントダウン） */
+  const PRE_ROLL_SEC = 3;
+  let settingsOpen = false;
+
+  const startPlay = (calib: Calibration) => {
+    if (!track || !chart) return;
+    resultEl.hidden = true;
+    player.start(track.buffer, PRE_ROLL_SEC);
+    scene = {
+      name: 'playing',
+      calib,
+      session: new PlaySession(chart, calib.targets, calib.aspect, cfg),
+      track,
+      chart,
+      beatIndex: 0,
+      lostSince: -1,
+    };
+    shownScore = shownCombo = -1;
+  };
+
+  const endPlay = (sc: Extract<Scene, { name: 'playing' }>, now: number) => {
+    player.fadeOut(1.2);
+    showResult(sc.session.summary());
+    scene = { name: 'result', calib: sc.calib, since: now };
+    handsUp.reset();
+  };
+
+  /** 両手を上げるジェスチャーを調べ、進み具合を手首のまわりに描く。成立したら true */
+  const checkHandsUp = (pose: PoseFrame, calib: Calibration, now: number): boolean => {
+    const g = handsUp.update(pose.joints, now);
+    if (g.progress > 0) {
+      const r = calib.body.shoulderWidth * 0.5;
+      for (const i of [LM.LEFT_WRIST, LM.RIGHT_WRIST]) {
+        const w = pose.joints[i]!;
+        renderer.drawProgress(w.x, w.y, r, g.progress, '#ffffff');
+      }
+    }
+    return g.triggered;
+  };
+
+  // 右上のボタン：プレイ中は中断、それ以外は設定を開く
+  corner.addEventListener('click', () => {
+    resumeAudio();
+    if (scene.name === 'playing') {
+      endPlay(scene, performance.now());
+      return;
+    }
+    settingsOpen = true;
+    startOverlay.classList.add('settings-mode');
+    startButton.disabled = false;
+    startButton.textContent = '決定';
+    startOverlay.hidden = false;
+  });
+  onSettingsDone = () => {
+    resumeAudio();
+    applyPlaySettings();
+    const key = `beat/${cfg.bpm}`;
+    if (key !== loadedKey) {
+      loadedKey = key;
+      void loadTrack(new BeatTrackSource(cfg.bpm));
+    } else {
+      makeChart();
+    }
+    startOverlay.hidden = true;
+    settingsOpen = false;
+    handsUp.reset();
+  };
 
   /** 画面ごとの処理と描画。画面に大きく出す案内を返す */
   const updateScene = (now: number, pose: PoseFrame | null): string => {
@@ -219,37 +419,94 @@ function run(initialTracker: PoseTracker | null): void {
           return '体が映っていません';
         }
         scene.lostSince = -1;
-        const g = handsUp.update(pose.joints, now);
-        if (g.progress > 0) {
-          const r = scene.calib.body.shoulderWidth * 0.5;
-          for (const i of [LM.LEFT_WRIST, LM.RIGHT_WRIST]) {
-            const w = pose.joints[i]!;
-            renderer.drawProgress(w.x, w.y, r, g.progress, '#ffffff');
-          }
-        }
-        if (g.triggered) scene = { name: 'started', calib: scene.calib, since: now };
-        return '両手を上げてスタート';
+        if (!track || !chart) return trackMessage;
+        if (player.ctx.state !== 'running') return '画面を1回タップしてください\n（音を出せるようにします）';
+        if (checkHandsUp(pose, scene.calib, now)) startPlay(scene.calib);
+        return `両手を上げてスタート\n${track.title}・${DIFFICULTIES[cfg.chart.difficulty].label}`;
       }
-      case 'started': {
-        renderer.drawTargets(scene.calib.targets, 1);
-        if (now - scene.since > STARTED_MS) {
-          scene = { name: 'standby', calib: scene.calib, lostSince: -1 };
-          handsUp.reset();
+      case 'playing': {
+        const { session, calib } = scene;
+        const songNow = player.songTime(now);
+        const origin = noteOrigin(calib.body);
+
+        // 判定は、予測していない姿勢と、その撮影時刻で行う。
+        // 画面に出るのが遅れても、体が実際にその位置にあった時刻で判定できる
+        const raw = cfg.fakePose ? pose : (tracker?.getPose(now, false) ?? null);
+        if (raw) session.feedPose(raw, player.songTimeAt(raw.timeMs) - cfg.judgeOffsetMs / 1000);
+        session.update(songNow);
+
+        renderer.drawTargets(calib.targets, 0.3);
+        const beats = scene.track.analysis.beats;
+        while (scene.beatIndex + 1 < beats.length && beats[scene.beatIndex + 1]!.time <= songNow) scene.beatIndex++;
+        const beat = beats[scene.beatIndex];
+        const nextBeat = beats[scene.beatIndex + 1];
+        if (beat && nextBeat && songNow >= beat.time) {
+          renderer.drawBeatPulse(origin, (songNow - beat.time) / (nextBeat.time - beat.time), beat.indexInBar === 0);
         }
-        return 'スタート！';
+        renderer.drawNotes(calib.targets, origin, session.visibleNotes(songNow));
+        renderer.drawEffects(
+          calib.targets,
+          session.effects.map((e) => ({ target: e.target, grade: e.grade, age: songNow - e.at })),
+        );
+        if (songNow < 0) renderer.drawCenterText(String(Math.ceil(-songNow)), 0.9);
+
+        if (session.score.score !== shownScore) {
+          shownScore = session.score.score;
+          hudScore.textContent = shownScore.toLocaleString();
+        }
+        if (session.score.combo !== shownCombo) {
+          shownCombo = session.score.combo;
+          hudCombo.innerHTML = shownCombo >= 3 ? `${shownCombo}<small>COMBO</small>` : '';
+        }
+        const lastNote = scene.chart.notes.at(-1)?.time ?? 0;
+        const endAt = Math.min(scene.track.analysis.duration, lastNote + 2.5);
+        hudProgress.style.width = `${Math.max(0, Math.min(1, songNow / endAt)) * 100}%`;
+
+        if (songNow >= endAt) {
+          endPlay(scene, now);
+          return '';
+        }
+        // 全身が外れたら知らせる（プレイは止めない）
+        const ankle = (i: number) => (pose?.joints[i]?.v ?? 0) >= cfg.render.limbVisibility;
+        const inFrame = pose !== null && (ankle(LM.LEFT_ANKLE) || ankle(LM.RIGHT_ANKLE));
+        if (inFrame) scene.lostSince = -1;
+        else if (scene.lostSince < 0) scene.lostSince = now;
+        return !inFrame && now - scene.lostSince > 1200 ? '全身が映る位置に戻ってください' : '';
+      }
+      case 'result': {
+        renderer.drawTargets(scene.calib.targets, 0.25);
+        // 終わった直後の姿勢で誤って始まらないよう、少し待ってから受け付ける
+        if (pose && now - scene.since > 1500 && track && chart && checkHandsUp(pose, scene.calib, now)) {
+          startPlay(scene.calib);
+        }
+        return '';
       }
     }
+  };
+
+  /** 合成した姿勢。待機中は 9秒周期で両手を上げ、プレイ中は譜面どおりに動く（7つに1つは取り逃す） */
+  const fakeFrame = (now: number): PoseFrame => {
+    if (scene.name === 'playing') {
+      const t = player.songTimeAt(now) - cfg.judgeOffsetMs / 1000;
+      return { joints: poseForNotes(scene.chart.notes, scene.calib.targets, t, 0.12, (i) => i % 7 === 6), timeMs: now };
+    }
+    return fakePose(now);
   };
 
   const frame = (now: number) => {
     // 認識は Worker で動く。ここでは「次の認識を始めるか」を決めるだけ
     tracker?.update(video, now);
-    const pose = cfg.fakePose ? fakePose(now) : (tracker?.getPose(now) ?? null);
+    player.sync(now);
+    const pose = cfg.fakePose ? fakeFrame(now) : (tracker?.getPose(now) ?? null);
 
     renderer.draw(pose, video.videoWidth || 480, video.videoHeight || 640);
     bench?.tick(now, tracker, pose, video);
     // 性能の計測中はゲームの流れを止め、計測の案内だけを出す
-    setStatus(bench ? bench.message : updateScene(now, pose));
+    setStatus(bench ? bench.message : settingsOpen ? '' : updateScene(now, pose));
+    hud.hidden = scene.name !== 'playing';
+    corner.hidden = bench !== null || settingsOpen;
+    const cornerLabel = scene.name === 'playing' ? '■' : '⚙';
+    if (corner.textContent !== cornerLabel) corner.textContent = cornerLabel;
     debug?.update(now, tracker?.stats ?? null, pose, video, renderer.width, renderer.height, TRACKING_PRESETS[cfg.tracking].label);
 
     requestAnimationFrame(frame);

@@ -26,16 +26,50 @@
     <div id="status" class="status" hidden></div>
     <pre id="debug" class="debug" hidden></pre>
 
+    <div id="hud" class="hud" hidden>
+      <div class="hud-bar"><div id="hudProgress"></div></div>
+      <div id="hudScore" class="hud-score">0</div>
+      <div id="hudCombo" class="hud-combo"></div>
+    </div>
+    <button id="cornerButton" class="corner" type="button" hidden>⚙</button>
+
+    <div id="result" class="result" hidden>
+      <div id="resultRank" class="result-rank"></div>
+      <div id="resultScore" class="result-score"></div>
+      <table>
+        <tr><th>ヒット率</th><td id="resultRate"></td></tr>
+        <tr><th>最大コンボ</th><td id="resultCombo"></td></tr>
+        <tr><th>PERFECT / GOOD / MISS</th><td id="resultCounts"></td></tr>
+      </table>
+      <p id="resultHint" class="result-hint" hidden></p>
+      <p class="result-retry">両手を上げてもう一度</p>
+    </div>
+
     <div id="start" class="overlay">
       <h1>Pose Rhythm Fitness</h1>
-      <p class="lead">スマホを立てかけて、2m以上離れて全身を映してください。</p>
-      <p class="note">カメラ映像は端末の中だけで処理され、外部には送信されません。</p>
+      <p class="lead first-only">スマホを立てかけて、2m以上離れて全身を映してください。</p>
+      <p class="note first-only">カメラ映像は端末の中だけで処理され、外部には送信されません。</p>
+      <div class="settings">
+        <label>
+          難しさ
+          <select id="optDifficulty"></select>
+        </label>
+        <label>
+          テンポ
+          <select id="optBpm"></select>
+        </label>
+        <label class="wide">
+          判定タイミング <output id="optOffsetValue"></output>
+          <input id="optOffset" type="range" min="-200" max="400" step="10" />
+          <small>ぴったり動いているのに遅い判定になるときは、右へ動かしてください。</small>
+        </label>
+      </div>
       <button id="startButton" type="button">タップしてスタート</button>
       <p id="startError" class="error" hidden></p>
-      <p id="installHint" class="note" hidden>
+      <p id="installHint" class="note first-only" hidden>
         共有メニューの「ホーム画面に追加」からアイコンを作ると、次回から全画面で起動できます。
       </p>
-      <div class="options">
+      <div class="options first-only">
         <label>
           追従
           <select id="optTracking"></select>

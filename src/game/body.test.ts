@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { loadConfig } from '../config';
-import { layoutTargets, measureBody, noteOrigin, targetsOverflow } from './body';
+import { TARGET_TABLE, layoutTargets, measureBody, noteOrigin, targetsOverflow } from './body';
 import { makePose } from './testPose';
 
 const cfg = loadConfig('');
@@ -43,6 +43,10 @@ describe('layoutTargets', () => {
     expect(by('raise')).toHaveLength(2);
     expect(by('step')).toHaveLength(2);
     expect(targets.map((t) => t.id)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  });
+
+  it('TARGET_TABLE（譜面生成が使う表）と実際の配置が一致する', () => {
+    expect(targets.map((t) => ({ move: t.move, side: t.side }))).toEqual([...TARGET_TABLE]);
   });
 
   it('左右のターゲットは対称に並ぶ', () => {

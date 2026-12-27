@@ -298,6 +298,115 @@ export class StageRenderer {
     }
   }
 
+  /**
+   * 流れてくるノーツを描く。draw() と drawTargets() のあとに呼ぶ。
+   * ノーツは origin（体の中心）から各ターゲットへまっすぐ進み、progress が 1 でターゲットに重なる。
+   */
+  drawNotes(
+    targets: readonly Target[],
+    origin: { x: number; y: number },
+    notes: readonly { target: number; progress: number }[],
+  ): void {
+    const { ctx, cfg, viewport: vp } = this;
+    const o = toScreen(vp, origin.x, origin.y, cfg.render.mirror);
+    const dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
+    for (const n of notes) {
+      const t = targets[n.target];
+      if (!t || n.progress < 0) continue;
+      const p = toScreen(vp, t.x, t.y, cfg.render.mirror);
+      const isFoot = t.kind === 'foot';
+      const color = isFoot ? cfg.render.footGlowColor : cfg.render.handGlowColor;
+      const r = (isFoot ? t.footRadius : t.handRadius) * vp.h;
+      const k = Math.min(n.progress, 1.25);
+      const x = o.x + (p.x - o.x) * k;
+      const y = o.y + (p.y - o.y) * k;
+      // 通りすぎたノーツは薄くしていく
+      const fade = n.progress <= 1 ? 1 : Math.max(0, 1 - (n.progress - 1) * 4);
+
+      // 進む方向の案内線
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.22 * fade;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2 * dpr;
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(p.x, p.y);
+      ctx.stroke();
+
+      // 行き先のターゲットを、近づくほど明るく
+      this.glowRing(p.x, p.y, r, color, (0.25 + 0.75 * Math.min(1, n.progress)) * fade);
+
+      // ノーツ本体。近づくほど大きくなり、到達時にターゲットの輪とぴったり重なる
+      const size = r * (0.35 + 0.65 * Math.min(1, n.progress));
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.9 * fade;
+      const sprite = isFoot ? this.footGlow : this.handGlow;
+      ctx.drawImage(sprite, x - size * 1.3, y - size * 1.3, size * 2.6, size * 2.6);
+      this.glowRing(x, y, size, '#ffffff', 0.9 * fade);
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+  }
+
+  /** 判定の演出（ヒットの輪と文字）。age は発生からの秒数 */
+  drawEffects(
+    targets: readonly Target[],
+    effects: readonly { target: number; grade: 'perfect' | 'good' | 'miss'; age: number }[],
+  ): void {
+    const { ctx, cfg, viewport: vp } = this;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    for (const e of effects) {
+      const t = targets[e.target];
+      if (!t || e.age < 0 || e.age > 0.7) continue;
+      const p = toScreen(vp, t.x, t.y, cfg.render.mirror);
+      const r = (t.kind === 'foot' ? t.footRadius : t.handRadius) * vp.h;
+      const k = e.age / 0.7;
+      const color = e.grade === 'perfect' ? '#ffe066' : e.grade === 'good' ? '#8dffb0' : '#ff6b7a';
+      if (e.grade !== 'miss') {
+        this.glowRing(p.x, p.y, r * (1 + k * 1.2), color, 1 - k);
+        if (e.grade === 'perfect') this.glowRing(p.x, p.y, r * (1 + k * 2), '#ffffff', (1 - k) * 0.6);
+      }
+      const size = Math.max(14, this.unit * (e.grade === 'miss' ? 0.3 : 0.4));
+      ctx.font = `800 ${size}px system-ui, sans-serif`;
+      ctx.globalAlpha = 1 - k * k;
+      ctx.lineWidth = size * 0.18;
+      ctx.strokeStyle = '#05060d';
+      const label = e.grade === 'perfect' ? 'PERFECT' : e.grade === 'good' ? 'GOOD' : 'MISS';
+      // 画面の外にはみ出さないよう、文字の位置を内側に寄せる
+      const half = ctx.measureText(label).width / 2 + 4;
+      const tx = Math.max(half, Math.min(this.canvas.width - half, p.x));
+      const ty = Math.max(size, p.y - r - size * 0.4 - k * size * 0.8);
+      ctx.strokeText(label, tx, ty);
+      ctx.fillStyle = color;
+      ctx.fillText(label, tx, ty);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /** 拍に合わせて体の中心から広がる輪。phase は拍の中の位置（0〜1） */
+  drawBeatPulse(origin: { x: number; y: number }, phase: number, strong: boolean): void {
+    const o = toScreen(this.viewport, origin.x, origin.y, this.cfg.render.mirror);
+    const a = (1 - phase) * (strong ? 0.5 : 0.25);
+    if (a > 0.01) this.glowRing(o.x, o.y, this.unit * (0.2 + 0.5 * phase), '#ffffff', a);
+  }
+
+  /** 画面の中央に大きな文字を出す（カウントダウンなど） */
+  drawCenterText(text: string, alpha = 1): void {
+    const { ctx } = this;
+    const size = Math.min(this.canvas.width, this.canvas.height) * 0.28;
+    ctx.font = `800 ${size}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.globalAlpha = alpha;
+    ctx.lineWidth = size * 0.08;
+    ctx.strokeStyle = '#05060d';
+    ctx.strokeText(text, this.canvas.width / 2, this.canvas.height * 0.4);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillText(text, this.canvas.width / 2, this.canvas.height * 0.4);
+    ctx.globalAlpha = 1;
+  }
+
   /** デバッグ用：映像の範囲と全関節点（色は信頼度：赤=低い、緑=高い） */
   private drawDebug(p: ScreenJoint[]): void {
     const { ctx, viewport: vp } = this;

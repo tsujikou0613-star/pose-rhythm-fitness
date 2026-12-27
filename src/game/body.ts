@@ -98,6 +98,24 @@ export function averageBody(samples: readonly BodyMeasure[]): BodyMeasure {
   };
 }
 
+/**
+ * ターゲット番号ごとの「取るための動き」と左右。layoutTargets が返す並びと同じ。
+ * 譜面は体格に依存しないので、キャリブレーション前でもこの表だけで作れる。
+ */
+export const TARGET_TABLE: readonly { move: TargetMove; side: Target['side'] }[] = [
+  { move: 'reach', side: 'right' },
+  { move: 'reach', side: 'left' },
+  { move: 'reach', side: 'right' },
+  { move: 'reach', side: 'left' },
+  { move: 'reach', side: 'right' },
+  { move: 'reach', side: 'left' },
+  { move: 'raise', side: 'right' },
+  { move: 'raise', side: 'left' },
+  { move: 'step', side: 'right' },
+  { move: 'step', side: 'left' },
+  { move: 'squat', side: 'center' },
+];
+
 /** ノーツが流れ出す中心（胴体の中心）。正規化座標 */
 export function noteOrigin(body: BodyMeasure): Vec {
   return {

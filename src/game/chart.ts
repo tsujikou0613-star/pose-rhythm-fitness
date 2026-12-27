@@ -1,0 +1,317 @@
+import type { Beat, TrackAnalysis } from '../audio/track';
+import { makeRng } from '../util/rng';
+import { TARGET_TABLE, type TargetMove } from './body';
+
+// 譜面（いつ・どのターゲットにノーツが来るか）と、その自動生成。
+//
+// 譜面は「拍の情報」（TrackAnalysis）だけから作る。手作業でノーツを置く必要はない。
+//   1. 小節ごとに、曲の盛り上がりと難しさからノーツの数（リズムの型）を決める
+//   2. ノーツごとに、取る動き（腕を伸ばす／踏み出す／蹴り上げる／しゃがむ）を決める
+//   3. 体に無理がかからないよう、安全制約に反する置き方は別の動きに置き換える
+
+/** 譜面の1ノーツ。JSON にそのまま保存できる形（時刻とターゲット番号） */
+export interface Note {
+  /** 曲の先頭からの秒数。この時刻にターゲットへ到達する */
+  time: number;
+  target: number;
+}
+
+export interface Chart {
+  notes: Note[];
+}
+
+/** 譜面の供給元。自動生成のほか、JSON で用意した譜面にも差し替えられるようにするための口 */
+export interface ChartSource {
+  create(analysis: TrackAnalysis): Chart;
+}
+
+export type DifficultyId = 'easy' | 'normal' | 'hard';
+
+export interface Difficulty {
+  label: string;
+  /** ノーツの間隔の目安（秒）。小さいほど忙しい。BPM が違っても体感の忙しさがそろう */
+  intervalSec: number;
+  /** 下半身を使うノーツ（踏み出す・蹴り上げる・しゃがむ）の割合の目安 */
+  lowerShare: number;
+  /** 盛り上がる小節の頭を、両手同時のノーツにする確率 */
+  doubleRate: number;
+}
+
+export const DIFFICULTIES: Record<DifficultyId, Difficulty> = {
+  easy: { label: 'やさしい', intervalSec: 1.0, lowerShare: 0.25, doubleRate: 0 },
+  normal: { label: 'ふつう', intervalSec: 0.62, lowerShare: 0.32, doubleRate: 0.15 },
+  hard: { label: 'はげしい', intervalSec: 0.42, lowerShare: 0.38, doubleRate: 0.25 },
+};
+
+/** 安全制約。時間はすべて秒 */
+export interface SafetyRules {
+  /** 足のノーツのあと、反対の足のノーツまで空ける時間（軸足を入れ替える余裕） */
+  footSwitchSec: number;
+  /** 足のノーツのあと、同じ足のノーツまで空ける時間 */
+  footRepeatSec: number;
+  /** 蹴り上げのあと、次の下半身のノーツまで空ける時間（足を下ろして立て直す余裕） */
+  afterKickSec: number;
+  /** しゃがむノーツどうしの間隔 */
+  squatRepeatSec: number;
+  /** しゃがんだあと、次の足のノーツまで空ける時間（立ち上がる余裕） */
+  afterSquatSec: number;
+  /** 足のノーツのあと、しゃがむノーツまで空ける時間（両足を地面に戻す余裕） */
+  squatAfterFootSec: number;
+  /** しゃがんだあと、腕を伸ばすノーツまで空ける時間 */
+  reachAfterSquatSec: number;
+  /** ノーツどうしの最小間隔（8分のノーツを置けるかの判断にも使う） */
+  minGapSec: number;
+}
+
+export const DEFAULT_SAFETY: SafetyRules = {
+  footSwitchSec: 0.9,
+  footRepeatSec: 0.45,
+  afterKickSec: 0.9,
+  squatRepeatSec: 1.0,
+  afterSquatSec: 0.7,
+  squatAfterFootSec: 0.7,
+  reachAfterSquatSec: 0.45,
+  minGapSec: 0.26,
+};
+
+export interface ChartOptions {
+  difficulty: Difficulty;
+  safety: SafetyRules;
+  seed: number;
+  /** 曲の最初と最後の、ノーツを置かない時間（秒） */
+  leadInSec: number;
+  tailSec: number;
+}
+
+const isLower = (m: TargetMove) => m !== 'reach';
+const isFoot = (m: TargetMove) => m === 'step' || m === 'raise';
+const EPS = 1e-6;
+
+/** これまでに置いたノーツに対して、新しいノーツが安全制約を満たすか。満たさなければ理由を返す */
+export function checkPlacement(placed: readonly Note[], note: Note, rules: SafetyRules): string | null {
+  const info = TARGET_TABLE[note.target];
+  if (!info) return `ターゲット番号 ${note.target} は存在しない`;
+
+  for (let i = placed.length - 1; i >= 0; i--) {
+    const prev = placed[i]!;
+    const gap = note.time - prev.time;
+    if (gap > 2) break; // これより前のノーツは、どの制約にも関係しない
+    const p = TARGET_TABLE[prev.target]!;
+
+    if (gap < EPS) {
+      // 同時押しは「左右の手で1つずつ、腕を伸ばすノーツ」だけ
+      if (info.move !== 'reach' || p.move !== 'reach') return '下半身のノーツは同時に出さない';
+      if (info.side === p.side) return '同じ側の手に同時のノーツは出さない';
+      continue;
+    }
+    if (gap < rules.minGapSec - EPS) return 'ノーツの間隔が短すぎる';
+
+    if (isFoot(info.move)) {
+      if (isFoot(p.move)) {
+        const need = p.side === info.side ? rules.footRepeatSec : rules.footSwitchSec;
+        if (gap < need - EPS) return '足のノーツの間隔が短い';
+      }
+      if (p.move === 'squat' && gap < rules.afterSquatSec - EPS) return 'しゃがんだ直後の足のノーツ';
+    }
+    if (isLower(info.move) && p.move === 'raise' && gap < rules.afterKickSec - EPS) {
+      return '蹴り上げの直後の下半身のノーツ';
+    }
+    if (info.move === 'squat') {
+      if (p.move === 'squat' && gap < rules.squatRepeatSec - EPS) return 'しゃがむノーツの間隔が短い';
+      if (isFoot(p.move) && gap < rules.squatAfterFootSec - EPS) return '足のノーツの直後のしゃがむノーツ';
+    }
+    if (info.move === 'reach' && p.move === 'squat' && gap < rules.reachAfterSquatSec - EPS) {
+      return 'しゃがんだ直後の腕を伸ばすノーツ';
+    }
+  }
+  return null;
+}
+
+/** 譜面全体が安全制約を満たしているか調べ、違反の一覧を返す（空なら問題なし） */
+export function validateChart(chart: Chart, rules: SafetyRules): string[] {
+  const problems: string[] = [];
+  const notes = chart.notes;
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i]!;
+    if (i > 0 && n.time < notes[i - 1]!.time - EPS) problems.push(`${i}: 時刻の順に並んでいない`);
+    const why = checkPlacement(notes.slice(Math.max(0, i - 12), i), n, rules);
+    if (why) problems.push(`${i} (t=${n.time.toFixed(2)}, target=${n.target}): ${why}`);
+    const sameTime = notes.filter((m) => Math.abs(m.time - n.time) < EPS).length;
+    if (sameTime > 2) problems.push(`${i}: 同時のノーツが3つ以上`);
+  }
+  return problems;
+}
+
+/**
+ * 1小節（4拍＝8分で8マス）のリズムの型。ノーツの数ごとに用意する。
+ * 1 のマスにノーツを置く。偶数番目が拍の頭、奇数番目が裏拍。
+ */
+const RHYTHMS: Record<number, number[][]> = {
+  1: [[1, 0, 0, 0, 0, 0, 0, 0]],
+  2: [[1, 0, 0, 0, 1, 0, 0, 0]],
+  3: [
+    [1, 0, 0, 0, 1, 0, 1, 0],
+    [1, 0, 1, 0, 1, 0, 0, 0],
+  ],
+  4: [[1, 0, 1, 0, 1, 0, 1, 0]],
+  5: [
+    [1, 0, 1, 0, 1, 0, 1, 1],
+    [1, 0, 1, 1, 1, 0, 1, 0],
+  ],
+  6: [
+    [1, 0, 1, 1, 1, 0, 1, 1],
+    [1, 1, 1, 0, 1, 1, 1, 0],
+  ],
+};
+
+/** 手のノーツの並べ方。i 番目のノーツのターゲット番号を返す（0〜5：右上,左上,右斜め,左斜め,右横,左横） */
+const HAND_PATTERNS: ((i: number, h: number) => number)[] = [
+  // 同じ高さで左右交互
+  (i, h) => h * 2 + (i % 2),
+  // 右横から頭上を通って左横へ、往復
+  (i) => {
+    const order = [4, 2, 0, 1, 3, 5, 3, 1, 0, 2];
+    return order[i % order.length]!;
+  },
+  // 左右交互に高さを変える
+  (i, h) => ((h + Math.floor(i / 2)) % 3) * 2 + (i % 2),
+  // 上と横を交互に、左右も交互
+  (i) => [0, 5, 1, 4][i % 4]!,
+  // 片側で上→斜め→横、次に反対側
+  (i) => [0, 2, 4, 1, 3, 5][i % 6]!,
+];
+
+function median(values: number[]): number {
+  const s = [...values].sort((a, b) => a - b);
+  return s.length === 0 ? 0 : s[Math.floor(s.length / 2)]!;
+}
+
+/** 拍の情報から譜面を自動生成する。同じ入力と種からは、いつも同じ譜面ができる */
+export function generateChart(analysis: TrackAnalysis, opts: ChartOptions): Chart {
+  const { difficulty: diff, safety } = opts;
+  const rng = makeRng(opts.seed);
+  const beats = analysis.beats;
+  const notes: Note[] = [];
+  if (beats.length < 2) return { notes };
+
+  const beatSec = median(beats.slice(1).map((b, i) => b.time - beats[i]!.time));
+  const barSec = beatSec * 4;
+  const canUseOffbeats = beatSec / 2 >= safety.minGapSec;
+  const canUseEveryBeat = beatSec >= safety.minGapSec;
+  const endTime = analysis.duration - opts.tailSec;
+
+  // 小節ごとにまとめる（小節の頭 = indexInBar が 0 の拍）
+  const bars: Beat[][] = [];
+  for (const b of beats) {
+    if (b.indexInBar === 0 || bars.length === 0) bars.push([]);
+    bars[bars.length - 1]!.push(b);
+  }
+
+  let handPattern = HAND_PATTERNS[0]!;
+  let handHeight = 0;
+  let handIndex = 0;
+  let lowerCount = 0;
+  let footSide = rng() < 0.5 ? 0 : 1; // 0: 右, 1: 左
+  let rhythm: number[] = RHYTHMS[2]![0]!;
+
+  const place = (time: number, target: number): boolean => {
+    const n = { time, target };
+    if (checkPlacement(notes, n, safety) !== null) return false;
+    notes.push(n);
+    return true;
+  };
+
+  /** 下半身のノーツを1つ選ぶ。踏み出しを多め、蹴り上げとしゃがむを少なめに */
+  const pickLower = (): number => {
+    const r = rng();
+    if (r < 0.28) return 10; // しゃがむ
+    footSide = 1 - footSide;
+    return (r < 0.62 ? 8 : 6) + footSide; // 踏み出す / 蹴り上げる
+  };
+
+  bars.forEach((bar, barIndex) => {
+    const energy = bar.reduce((s, b) => s + b.energy, 0) / bar.length;
+
+    // 2小節ごとに、リズムの型と手の並べ方を選び直す（同じ型を繰り返すと覚えやすく、音楽的になる）
+    if (barIndex % 2 === 0) {
+      // 盛り上がりに応じて、目安の 0.6〜1.25 倍の数にする
+      const wanted = (barSec / diff.intervalSec) * (0.6 + 0.65 * energy);
+      let count = Math.max(1, Math.min(6, Math.round(wanted)));
+      if (!canUseOffbeats) count = Math.min(count, 4);
+      if (!canUseEveryBeat) count = Math.min(count, 2);
+      const options = RHYTHMS[count]!;
+      rhythm = options[Math.floor(rng() * options.length)]!;
+      handPattern = HAND_PATTERNS[Math.floor(rng() * HAND_PATTERNS.length)]!;
+      handHeight = Math.floor(rng() * 3);
+      handIndex = Math.floor(rng() * 2);
+    }
+
+    for (const beat of bar) {
+      for (const half of [0, 1]) {
+        const slot = beat.indexInBar * 2 + half;
+        if (!rhythm[slot]) continue;
+        // 裏拍のノーツは、曲のその位置に実際に音があるときだけ置く
+        if (half === 1 && beat.offbeat < 0.3) continue;
+        const time = beat.time + (half * beatSec) / 2;
+        if (time < opts.leadInSec || time > endTime) continue;
+
+        // 下半身のノーツは拍の頭、それも 1 拍目と 3 拍目に置く（リズムを取りやすい位置）
+        const strong = half === 0 && beat.indexInBar % 2 === 0;
+        const lowerRatio = notes.length === 0 ? 0 : lowerCount / notes.length;
+        if (strong && lowerRatio < diff.lowerShare && rng() < diff.lowerShare * 2.2) {
+          if (place(time, pickLower())) {
+            lowerCount++;
+            continue;
+          }
+        }
+
+        const target = handPattern(handIndex, handHeight);
+        if (!place(time, target)) continue;
+        handIndex++;
+        // 盛り上がる小節の頭は、左右対称の両手同時に
+        if (beat.indexInBar === 0 && half === 0 && energy >= 0.7 && rng() < diff.doubleRate) {
+          place(time, target ^ 1);
+        }
+      }
+    }
+  });
+
+  return { notes };
+}
+
+/** 自動生成による譜面の供給元 */
+export class GeneratedChartSource implements ChartSource {
+  constructor(private readonly opts: ChartOptions) {}
+  create(analysis: TrackAnalysis): Chart {
+    return generateChart(analysis, this.opts);
+  }
+}
+
+/** JSON などで用意した譜面をそのまま使う供給元 */
+export class FixedChartSource implements ChartSource {
+  constructor(private readonly chart: Chart) {}
+  create(): Chart {
+    return this.chart;
+  }
+}
+
+/** BPM が一定の曲の「拍の情報」を作る（内蔵ビートやテスト用） */
+export function makeGridAnalysis(
+  bpm: number,
+  bars: number,
+  energyOfBar: (bar: number) => number,
+  firstBeatSec = 0,
+  offbeat = 1,
+): TrackAnalysis {
+  const beatSec = 60 / bpm;
+  const beats: Beat[] = [];
+  for (let i = 0; i < bars * 4; i++) {
+    beats.push({
+      time: firstBeatSec + i * beatSec,
+      energy: energyOfBar(Math.floor(i / 4)),
+      indexInBar: i % 4,
+      offbeat,
+    });
+  }
+  return { bpm, beats, duration: firstBeatSec + bars * 4 * beatSec };
+}
