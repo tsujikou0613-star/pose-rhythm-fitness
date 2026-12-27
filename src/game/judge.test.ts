@@ -67,9 +67,9 @@ describe('Judge', () => {
   });
 
   it('足元のしゃがみ用ターゲットは手でだけ取れる（立っている足首では取れない）', () => {
-    const t = T(6);
-    expect(judgeOf([{ time: 5, target: 6 }]).feed(sample(5, { lf: t, rf: t }))).toHaveLength(0);
-    expect(judgeOf([{ time: 5, target: 6 }]).feed(sample(5, { rh: t }))).toHaveLength(1);
+    const t = T(8);
+    expect(judgeOf([{ time: 5, target: 8 }]).feed(sample(5, { lf: t, rf: t }))).toHaveLength(0);
+    expect(judgeOf([{ time: 5, target: 8 }]).feed(sample(5, { rh: t }))).toHaveLength(1);
   });
 
   it('足首で取るときの判定円は手首より大きい', () => {

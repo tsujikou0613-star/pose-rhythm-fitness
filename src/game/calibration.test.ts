@@ -57,7 +57,7 @@ describe('Calibrator', () => {
       result = s.result;
     }
     expect(result).not.toBeNull();
-    expect(result!.targets).toHaveLength(7);
+    expect(result!.targets).toHaveLength(9);
   });
 
   it('途中で足が隠れたらやり直しになる', () => {

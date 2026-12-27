@@ -26,33 +26,35 @@ describe('checkPlacement（安全制約）', () => {
   const at = (time: number, target: number) => ({ time, target });
 
   it('下側の左右のターゲットを同時に出さない', () => {
-    expect(checkPlacement([at(5, 4)], at(5, 5), DEFAULT_SAFETY)).not.toBeNull();
-    expect(checkPlacement([at(5, 6)], at(5, 4), DEFAULT_SAFETY)).not.toBeNull();
+    expect(checkPlacement([at(5, 6)], at(5, 7), DEFAULT_SAFETY)).not.toBeNull();
+    expect(checkPlacement([at(5, 8)], at(5, 6), DEFAULT_SAFETY)).not.toBeNull();
   });
 
   it('足のノーツの直後は、反対の足のノーツまで間隔を空ける', () => {
-    expect(checkPlacement([at(5, 4)], at(5.5, 5), DEFAULT_SAFETY)).not.toBeNull();
-    expect(checkPlacement([at(5, 4)], at(6, 5), DEFAULT_SAFETY)).toBeNull();
+    expect(checkPlacement([at(5, 6)], at(5.5, 7), DEFAULT_SAFETY)).not.toBeNull();
+    expect(checkPlacement([at(5, 6)], at(6, 7), DEFAULT_SAFETY)).toBeNull();
   });
 
   it('同じ足の繰り返しは短い間隔でも置ける', () => {
-    expect(checkPlacement([at(5, 4)], at(5.5, 4), DEFAULT_SAFETY)).toBeNull();
+    expect(checkPlacement([at(5, 6)], at(5.5, 6), DEFAULT_SAFETY)).toBeNull();
   });
 
-  it('しゃがみの前後に、下半身のノーツを続けない', () => {
-    expect(checkPlacement([at(5, 6)], at(5.5, 4), DEFAULT_SAFETY)).not.toBeNull();
-    expect(checkPlacement([at(5, 6)], at(5.5, 6), DEFAULT_SAFETY)).not.toBeNull();
-    expect(checkPlacement([at(5, 4)], at(5.5, 6), DEFAULT_SAFETY)).not.toBeNull();
+  it('蹴り上げやしゃがみの前後に、下半身のノーツを続けない', () => {
+    expect(checkPlacement([at(5, 4)], at(5.5, 4), DEFAULT_SAFETY)).not.toBeNull();
+    expect(checkPlacement([at(5, 4)], at(5, 5), DEFAULT_SAFETY)).not.toBeNull();
+    expect(checkPlacement([at(5, 8)], at(5.5, 6), DEFAULT_SAFETY)).not.toBeNull();
+    expect(checkPlacement([at(5, 8)], at(5.5, 8), DEFAULT_SAFETY)).not.toBeNull();
+    expect(checkPlacement([at(5, 6)], at(5.5, 8), DEFAULT_SAFETY)).not.toBeNull();
   });
 
   it('両手同時は、左右の腕を伸ばすノーツの組だけ', () => {
     expect(checkPlacement([at(5, 0)], at(5, 1), DEFAULT_SAFETY)).toBeNull();
     expect(checkPlacement([at(5, 0)], at(5, 2), DEFAULT_SAFETY)).not.toBeNull();
-    expect(checkPlacement([at(5, 0)], at(5, 6), DEFAULT_SAFETY)).not.toBeNull();
+    expect(checkPlacement([at(5, 0)], at(5, 8), DEFAULT_SAFETY)).not.toBeNull();
   });
 
   it('手のノーツは足のノーツの直後にも置ける', () => {
-    expect(checkPlacement([at(5, 4)], at(5.5, 1), DEFAULT_SAFETY)).toBeNull();
+    expect(checkPlacement([at(5, 6)], at(5.5, 1), DEFAULT_SAFETY)).toBeNull();
   });
 });
 
@@ -128,7 +130,7 @@ describe('generateChart', () => {
       expect(ratio, d).toBeGreaterThan(DIFFICULTIES[d].lowerShare * 0.5);
       expect(ratio, d).toBeLessThan(DIFFICULTIES[d].lowerShare * 1.4);
       const moves = new Set(notes.map((n) => TARGET_TABLE[n.target]!.move));
-      expect([...moves].sort(), d).toEqual(['reach', 'squat', 'step']);
+      expect([...moves].sort(), d).toEqual(['raise', 'reach', 'squat', 'step']);
     }
   });
 

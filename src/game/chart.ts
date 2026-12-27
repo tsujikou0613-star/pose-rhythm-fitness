@@ -6,7 +6,7 @@ import { TARGET_TABLE, type TargetMove } from './body';
 //
 // 譜面は「拍の情報」（TrackAnalysis）だけから作る。手作業でノーツを置く必要はない。
 //   1. 小節ごとに、曲の盛り上がりと難しさからノーツの数（リズムの型）を決める
-//   2. ノーツごとに、取る動き（腕を伸ばす／踏み出す／しゃがむ）を決める
+//   2. ノーツごとに、取る動き（腕を伸ばす／踏み出す／蹴り上げる／しゃがむ）を決める
 //   3. 体に無理がかからないよう、安全制約に反する置き方は別の動きに置き換える
 
 /** 譜面の1ノーツ。JSON にそのまま保存できる形（時刻とターゲット番号） */
@@ -31,7 +31,7 @@ export interface Difficulty {
   label: string;
   /** ノーツの間隔の目安（秒）。小さいほど忙しい。BPM が違っても体感の忙しさがそろう */
   intervalSec: number;
-  /** 下半身を使うノーツ（踏み出す・しゃがむ）の割合の目安 */
+  /** 下半身を使うノーツ（踏み出す・蹴り上げる・しゃがむ）の割合の目安 */
   lowerShare: number;
   /** 盛り上がる小節の頭を、両手同時のノーツにする確率 */
   doubleRate: number;
@@ -49,6 +49,8 @@ export interface SafetyRules {
   footSwitchSec: number;
   /** 足のノーツのあと、同じ足のノーツまで空ける時間 */
   footRepeatSec: number;
+  /** 蹴り上げのあと、次の下半身のノーツまで空ける時間（足を下ろして立て直す余裕） */
+  afterKickSec: number;
   /** しゃがむノーツどうしの間隔 */
   squatRepeatSec: number;
   /** しゃがんだあと、次の足のノーツまで空ける時間（立ち上がる余裕） */
@@ -64,6 +66,7 @@ export interface SafetyRules {
 export const DEFAULT_SAFETY: SafetyRules = {
   footSwitchSec: 0.9,
   footRepeatSec: 0.45,
+  afterKickSec: 0.9,
   squatRepeatSec: 1.0,
   afterSquatSec: 0.7,
   squatAfterFootSec: 0.7,
@@ -80,7 +83,8 @@ export interface ChartOptions {
   tailSec: number;
 }
 
-const isFoot = (m: TargetMove) => m === 'step';
+const isLower = (m: TargetMove) => m !== 'reach';
+const isFoot = (m: TargetMove) => m === 'step' || m === 'raise';
 const EPS = 1e-6;
 
 /** これまでに置いたノーツに対して、新しいノーツが安全制約を満たすか。満たさなければ理由を返す */
@@ -108,6 +112,9 @@ export function checkPlacement(placed: readonly Note[], note: Note, rules: Safet
         if (gap < need - EPS) return '足のノーツの間隔が短い';
       }
       if (p.move === 'squat' && gap < rules.afterSquatSec - EPS) return 'しゃがんだ直後の足のノーツ';
+    }
+    if (isLower(info.move) && p.move === 'raise' && gap < rules.afterKickSec - EPS) {
+      return '蹴り上げの直後の下半身のノーツ';
     }
     if (info.move === 'squat') {
       if (p.move === 'squat' && gap < rules.squatRepeatSec - EPS) return 'しゃがむノーツの間隔が短い';
@@ -211,11 +218,12 @@ export function generateChart(analysis: TrackAnalysis, opts: ChartOptions): Char
     return true;
   };
 
-  /** 下半身のノーツを1つ選ぶ。踏み出しを多め、しゃがむを少なめに */
+  /** 下半身のノーツを1つ選ぶ。足（踏み出す・蹴り上げる）を多め、しゃがむを少なめに */
   const pickLower = (): number => {
-    if (rng() < 0.35) return 6; // しゃがむ
+    const r = rng();
+    if (r < 0.22) return 8; // しゃがむ
     footSide = 1 - footSide;
-    return 4 + footSide; // 踏み出す
+    return (r < 0.62 ? 6 : 4) + footSide; // 踏み出す / 蹴り上げる
   };
 
   bars.forEach((bar, barIndex) => {

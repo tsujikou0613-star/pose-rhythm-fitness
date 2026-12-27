@@ -31,9 +31,9 @@ export type TargetKind = 'hand' | 'foot';
 
 /**
  * そのターゲットを取るための動き。譜面を作るときの安全制約に使う。
- *  reach: 腕を伸ばす / squat: しゃがんで手を下げる / step: 横へ踏み出す
+ *  reach: 腕を伸ばす / squat: しゃがんで手を下げる / step: 横へ踏み出す / raise: 横へ蹴り上げる
  */
-export type TargetMove = 'reach' | 'squat' | 'step';
+export type TargetMove = 'reach' | 'squat' | 'step' | 'raise';
 
 export interface Target {
   id: number;
@@ -107,6 +107,8 @@ export const TARGET_TABLE: readonly { move: TargetMove; side: Target['side'] }[]
   { move: 'reach', side: 'left' },
   { move: 'reach', side: 'right' },
   { move: 'reach', side: 'left' },
+  { move: 'raise', side: 'right' },
+  { move: 'raise', side: 'left' },
   { move: 'step', side: 'right' },
   { move: 'step', side: 'left' },
   { move: 'squat', side: 'center' },
@@ -126,11 +128,12 @@ export function noteOrigin(body: BodyMeasure): Vec {
  *  - 手（上段）：左右の肩を中心に、腕の届く円弧上へ（上寄り・真横）
  *  - 手（下段）：体の真下の足元、左右の踏み出しターゲットの間に1つ。しゃがんで手で取る。
  *    立っているだけの足首が入る位置なので、ここだけは足では取れない（足の判定円が 0）
+ *  - 足（蹴り上げ）：股関節を中心に、脚の届く円弧上の斜め下・外側。横へ蹴り上げて取る
  *  - 足（踏み出し）：床の近く。横へ一歩踏み出して取る
- * 数が多いと人が追いきれないので、方向のはっきり違う 7 か所に絞っている。
+ * 数が多いと人が追いきれないので、手は方向のはっきり違う上と横だけに絞っている。
  * 奥行きは判定できないので、前後方向の動きを使う配置はしない。
  * 番号は 右→左 の順で交互。
- *   0,1:上  2,3:横  4,5:踏み出す  6:しゃがむ
+ *   0,1:上  2,3:横  4,5:蹴り上げる  6,7:踏み出す  8:しゃがむ
  */
 export function layoutTargets(body: BodyMeasure, aspect: number, cfg: AppConfig['targets']): Target[] {
   const targets: Target[] = [];
@@ -140,8 +143,8 @@ export function layoutTargets(body: BodyMeasure, aspect: number, cfg: AppConfig[
     targets.push({ ...t, id: targets.length, handRadius, footRadius: t.move === 'squat' ? 0 : footRadius });
   // 鏡像化前の映像では、本人の左が x の大きい側になる
   const sides = [
-    { side: 'right' as const, dir: -1, shoulder: body.rightShoulder },
-    { side: 'left' as const, dir: 1, shoulder: body.leftShoulder },
+    { side: 'right' as const, dir: -1, shoulder: body.rightShoulder, hip: body.rightHip },
+    { side: 'left' as const, dir: 1, shoulder: body.leftShoulder, hip: body.leftHip },
   ];
   const rad = (deg: number) => (deg * Math.PI) / 180;
 
@@ -156,6 +159,17 @@ export function layoutTargets(body: BodyMeasure, aspect: number, cfg: AppConfig[
         y: s.shoulder.y - reach * Math.cos(rad(deg)),
       });
     }
+  }
+
+  const kick = body.legLength * cfg.footRaiseReach;
+  for (const s of sides) {
+    add({
+      kind: 'foot',
+      move: 'raise',
+      side: s.side,
+      x: s.hip.x + (s.dir * kick * Math.sin(rad(cfg.footRaiseDeg))) / aspect,
+      y: s.hip.y + kick * Math.cos(rad(cfg.footRaiseDeg)),
+    });
   }
 
   for (const s of sides) {
