@@ -1,5 +1,6 @@
 import { TRACKED_POINTS, type PoseFrame } from '../pose/landmarks';
 import type { TrackerStats } from '../pose/poseTracker';
+import type { BenchResult } from './benchmark';
 
 /** 集計する区間の長さと、残す区間の数 */
 const BUCKET_MS = 5000;
@@ -35,12 +36,16 @@ function pad(v: number | null, width: number, digits = 0): string {
  * あとでスマホに近づいて読めるようにする。
  */
 export class DebugOverlay {
+  /** 自動計測の結果。あれば履歴の代わりに表示する */
+  benchResults: readonly BenchResult[] = [];
+  /** 自動計測の表の上に出す1行（GPU 名など） */
+  benchNote = '';
   private frames = 0;
   private maxFrameMs = 0;
   private lastFrameAt = 0;
   private lastTextAt = 0;
   private snap: Snapshot | null = null;
-  private readonly history: Bucket[] = [];
+  private history: Bucket[] = [];
 
   constructor(
     private readonly el: HTMLElement,
@@ -49,9 +54,15 @@ export class DebugOverlay {
     el.hidden = false;
   }
 
+  /** 認識を作り直したとき（累計がゼロに戻る）に呼ぶ */
+  resetHistory(): void {
+    this.snap = null;
+    this.history = [];
+  }
+
   update(
     nowMs: number,
-    stats: TrackerStats,
+    stats: TrackerStats | null,
     pose: PoseFrame | null,
     video: HTMLVideoElement,
     canvasW: number,
@@ -63,24 +74,27 @@ export class DebugOverlay {
     this.lastFrameAt = nowMs;
     this.frames++;
 
-    if (!this.snap) {
-      this.snap = this.takeSnapshot(nowMs, stats);
-    } else if (nowMs - this.snap.at >= BUCKET_MS) {
-      const next = this.takeSnapshot(nowMs, stats);
-      const sec = (next.at - this.snap.at) / 1000;
-      const detects = next.detectCount - this.snap.detectCount;
-      this.history.unshift({
-        renderFps: (next.frames - this.snap.frames) / sec,
-        detectFps: detects / sec,
-        cameraFps: this.camera.supported ? (next.camera - this.snap.camera) / sec : null,
-        detectMs: detects > 0 ? (next.detectMsTotal - this.snap.detectMsTotal) / detects : 0,
-        latencyMs: detects > 0 ? (next.latencyMsTotal - this.snap.latencyMsTotal) / detects : 0,
-        maxFrameMs: this.maxFrameMs,
-        foundPct: detects > 0 ? ((next.foundCount - this.snap.foundCount) / detects) * 100 : 0,
-      });
-      if (this.history.length > HISTORY) this.history.pop();
-      this.snap = next;
-      this.maxFrameMs = 0;
+    if (stats) {
+      if (!this.snap) {
+        this.snap = this.takeSnapshot(nowMs, stats);
+      } else if (nowMs - this.snap.at >= BUCKET_MS) {
+        const next = this.takeSnapshot(nowMs, stats);
+        const sec = (next.at - this.snap.at) / 1000;
+        const detects = next.detectCount - this.snap.detectCount;
+        const per = (total: number) => (detects > 0 ? total / detects : 0);
+        this.history.unshift({
+          renderFps: (next.frames - this.snap.frames) / sec,
+          detectFps: detects / sec,
+          cameraFps: this.camera.supported ? (next.camera - this.snap.camera) / sec : null,
+          detectMs: per(next.detectMsTotal - this.snap.detectMsTotal),
+          latencyMs: per(next.latencyMsTotal - this.snap.latencyMsTotal),
+          maxFrameMs: this.maxFrameMs,
+          foundPct: per(next.foundCount - this.snap.foundCount) * 100,
+        });
+        if (this.history.length > HISTORY) this.history.pop();
+        this.snap = next;
+        this.maxFrameMs = 0;
+      }
     }
 
     // 文字の更新は負荷を抑えるため 2 回/秒
@@ -89,22 +103,42 @@ export class DebugOverlay {
 
     const lines = [
       `build ${__BUILD_ID__}`,
-      `カメラ ${video.videoWidth}x${video.videoHeight} 画面 ${canvasW}x${canvasH} [${stats.delegate}/${stats.mode}]`,
-      `認識 ${stats.detectFps.toFixed(1)}fps ${stats.avgDetectMs.toFixed(0)}ms  姿勢 ${pose ? 'あり' : 'なし'}`,
+      `カメラ ${video.videoWidth}x${video.videoHeight} 画面 ${canvasW}x${canvasH}` +
+        (stats ? ` [${stats.delegate}/${stats.mode}]` : ' [切替中]'),
+      stats
+        ? `認識 ${stats.detectFps.toFixed(1)}fps ${stats.avgDetectMs.toFixed(0)}ms  姿勢 ${pose ? 'あり' : 'なし'}`
+        : '認識 --',
       TRACKED_POINTS.map((tp) => {
         const v = pose?.joints[tp.index]?.v;
         return `${tp.label.replace('首', '')}${v === undefined ? '--' : v.toFixed(2)}`;
       }).join(' '),
       '',
-      `${BUCKET_MS / 1000}秒ごとの平均（上が新しい）`,
-      '秒前 描画 認識 ｶﾒﾗ 認識ms 遅延ms 最長ms 検出%',
     ];
-    this.history.forEach((b, i) => {
-      lines.push(
-        `${pad((i + 1) * (BUCKET_MS / 1000), 3)} ${pad(b.renderFps, 5)} ${pad(b.detectFps, 4)} ` +
-          `${pad(b.cameraFps, 4)} ${pad(b.detectMs, 6)} ${pad(b.latencyMs, 6)} ${pad(b.maxFrameMs, 6)} ${pad(b.foundPct, 5)}`,
-      );
-    });
+
+    if (this.benchResults.length > 0) {
+      if (this.benchNote) lines.push(this.benchNote);
+      lines.push('自動計測の結果（W=Worker M=メイン）');
+      lines.push('設定       描画 認識 ｶﾒﾗ 認識ms 遅延ms 検出%');
+      for (const r of this.benchResults) {
+        const label = (r.label + (r.fellBack ? '*' : '')).padEnd(10);
+        lines.push(
+          r.failed
+            ? `${label} 失敗`
+            : `${label}${pad(r.renderFps, 5)} ${pad(r.detectFps, 4)} ${pad(r.cameraFps, 4)} ` +
+                `${pad(r.detectMs, 6)} ${pad(r.latencyMs, 6)} ${pad(r.foundPct, 5)}`,
+        );
+      }
+      if (this.benchResults.some((r) => r.fellBack)) lines.push('* 指定どおりに動かず別の方式で実行');
+    } else {
+      lines.push(`${BUCKET_MS / 1000}秒ごとの平均（上が新しい）`);
+      lines.push('秒前 描画 認識 ｶﾒﾗ 認識ms 遅延ms 最長ms 検出%');
+      this.history.forEach((b, i) => {
+        lines.push(
+          `${pad((i + 1) * (BUCKET_MS / 1000), 3)} ${pad(b.renderFps, 5)} ${pad(b.detectFps, 4)} ` +
+            `${pad(b.cameraFps, 4)} ${pad(b.detectMs, 6)} ${pad(b.latencyMs, 6)} ${pad(b.maxFrameMs, 6)} ${pad(b.foundPct, 5)}`,
+        );
+      });
+    }
     this.el.textContent = lines.join('\n');
   }
 

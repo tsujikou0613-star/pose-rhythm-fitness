@@ -21,6 +21,7 @@ export interface PoseEngine {
   delegate: Delegate;
   /** 1人分の関節点を [x, y, 信頼度] × 33 の配列で返す。検出できなければ null */
   detect(source: TexImageSource, timestampMs: number): Float32Array | null;
+  close(): void;
 }
 
 function makeCanvas(w: number, h: number): OffscreenCanvas | HTMLCanvasElement {
@@ -85,6 +86,9 @@ export async function createEngine(init: EngineInit): Promise<PoseEngine> {
         out[i * 3 + 2] = lm.visibility ?? 0;
       }
       return out;
+    },
+    close() {
+      landmarker.close();
     },
   };
 }

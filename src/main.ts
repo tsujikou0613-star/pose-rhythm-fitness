@@ -1,6 +1,7 @@
 import './style.css';
-import { countCameraFrames, startCamera } from './camera';
-import { loadConfig } from './config';
+import { countCameraFrames, startCamera, stopCamera } from './camera';
+import { loadConfig, type AppConfig } from './config';
+import { BENCH_CASES, Benchmark, getGpuName, type BenchCase } from './debug/benchmark';
 import { DebugOverlay } from './debug/debugOverlay';
 import { PoseTracker } from './pose/poseTracker';
 import { StageRenderer } from './render/stageRenderer';
@@ -40,7 +41,10 @@ async function start(): Promise<void> {
   startError.hidden = true;
   try {
     // カメラの許可待ちとモデルの読み込みを並行して進める
-    const [, tracker] = await Promise.all([startCamera(video, cfg), PoseTracker.create(cfg)]);
+    const [, tracker] = await Promise.all([
+      startCamera(video, cfg.camera),
+      PoseTracker.create(cfg),
+    ]);
     startOverlay.hidden = true;
     keepScreenAwake();
     run(tracker);
@@ -53,17 +57,50 @@ async function start(): Promise<void> {
   }
 }
 
-function run(tracker: PoseTracker): void {
-  const debug = cfg.debug ? new DebugOverlay(el('debug'), countCameraFrames(video)) : null;
+function run(initialTracker: PoseTracker): void {
+  // 自動計測で作り直すことがあるので差し替え可能にしておく。切り替え中は null
+  let tracker: PoseTracker | null = initialTracker;
+  let camera = cfg.camera;
+
+  const cameraFrames = countCameraFrames(video);
+  const debug = cfg.debug ? new DebugOverlay(el('debug'), cameraFrames) : null;
+
+  /** カメラと認識を指定の設定で作り直す */
+  const reconfigure = async (c: Pick<BenchCase, 'delegate' | 'useWorker' | 'width' | 'height'>) => {
+    tracker?.dispose();
+    tracker = null;
+    if (c.width !== camera.width || c.height !== camera.height) {
+      camera = { ...camera, width: c.width, height: c.height };
+      stopCamera(video);
+      await startCamera(video, camera);
+    }
+    const next: AppConfig = { ...cfg, pose: { ...cfg.pose, delegate: c.delegate, useWorker: c.useWorker } };
+    tracker = await PoseTracker.create(next);
+    debug?.resetHistory();
+  };
+
+  let bench: Benchmark | null = null;
+  if (debug && cfg.benchmark) {
+    bench = new Benchmark(
+      BENCH_CASES,
+      reconfigure,
+      () => reconfigure({ ...cfg.pose, ...cfg.camera }),
+      cameraFrames,
+      cfg.benchmarkNow,
+    );
+    debug.benchResults = bench.results;
+    debug.benchNote = `GPU ${getGpuName().slice(0, 40)}`;
+  }
 
   const frame = (now: number) => {
-    // 認識は「新しいカメラフレームがあり、かつ頻度上限内」のときだけ実行される
-    tracker.update(video, now);
-    const pose = tracker.getPose(now);
+    // 認識は Worker で動く。ここでは「次の認識を始めるか」を決めるだけ
+    tracker?.update(video, now);
+    const pose = tracker?.getPose(now) ?? null;
 
     renderer.draw(pose, video.videoWidth, video.videoHeight);
-    setStatus(pose ? '' : '体が映っていません');
-    debug?.update(now, tracker.stats, pose, video, renderer.width, renderer.height);
+    bench?.tick(now, tracker, pose, video);
+    setStatus(bench ? bench.message : pose ? '' : '体が映っていません');
+    debug?.update(now, tracker?.stats ?? null, pose, video, renderer.width, renderer.height);
 
     requestAnimationFrame(frame);
   };

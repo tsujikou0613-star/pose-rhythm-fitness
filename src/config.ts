@@ -6,6 +6,10 @@ export type FitMode = 'contain' | 'cover';
 
 export interface AppConfig {
   debug: boolean;
+  /** デバッグ時に、設定を自動で切り替えて性能を計測する */
+  benchmark: boolean;
+  /** 全身が映るのを待たずに計測を始める（PC での動作確認用） */
+  benchmarkNow: boolean;
   camera: {
     /** カメラに要求する解像度（横長基準）。縦持ちでは端末側で縦横が入れ替わる */
     width: number;
@@ -69,6 +73,8 @@ export function loadConfig(search: string): AppConfig {
 
   return {
     debug: debugRaw !== null && debugRaw !== '0',
+    benchmark: p.get('bench') !== '0',
+    benchmarkNow: p.get('bench') === 'now',
     camera: {
       width: num(p, 'w', 640),
       height: num(p, 'h', 480),

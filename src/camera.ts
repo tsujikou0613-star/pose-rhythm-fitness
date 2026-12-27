@@ -1,7 +1,7 @@
 import type { AppConfig } from './config';
 
 /** フロントカメラを起動して video 要素に流す。映像は端末内でのみ使い、どこにも送信しない */
-export async function startCamera(video: HTMLVideoElement, cfg: AppConfig): Promise<void> {
+export async function startCamera(video: HTMLVideoElement, cam: AppConfig['camera']): Promise<void> {
   if (!navigator.mediaDevices?.getUserMedia) {
     throw new Error(
       'このページではカメラを使えません。HTTPS（または localhost）で開いているか確認してください。',
@@ -14,9 +14,9 @@ export async function startCamera(video: HTMLVideoElement, cfg: AppConfig): Prom
       audio: false,
       video: {
         facingMode: 'user',
-        width: { ideal: cfg.camera.width },
-        height: { ideal: cfg.camera.height },
-        frameRate: { ideal: cfg.camera.frameRate },
+        width: { ideal: cam.width },
+        height: { ideal: cam.height },
+        frameRate: { ideal: cam.frameRate },
       },
     });
   } catch (err) {
@@ -30,6 +30,15 @@ export async function startCamera(video: HTMLVideoElement, cfg: AppConfig): Prom
       video.addEventListener('loadedmetadata', () => resolve(), { once: true });
     });
   }
+}
+
+/** カメラを止める（解像度を変えて起動し直すときに使う） */
+export function stopCamera(video: HTMLVideoElement): void {
+  const stream = video.srcObject;
+  if (stream instanceof MediaStream) {
+    for (const track of stream.getTracks()) track.stop();
+  }
+  video.srcObject = null;
 }
 
 /**

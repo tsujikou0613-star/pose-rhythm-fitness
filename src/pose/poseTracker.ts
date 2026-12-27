@@ -30,6 +30,7 @@ interface Backend {
   busy: boolean;
   submit(video: HTMLVideoElement, captureMs: number): void;
   onResult: (data: Float32Array | null, captureMs: number, detectMs: number) => void;
+  dispose(): void;
 }
 
 const WORKER_INIT_TIMEOUT_MS = 30000;
@@ -70,6 +71,9 @@ function createWorkerBackend(init: EngineInit): Promise<Backend> {
           mode: 'worker',
           busy: false,
           onResult: () => {},
+          dispose() {
+            worker.terminate();
+          },
           submit(video, captureMs) {
             b.busy = true;
             const id = nextId++;
@@ -104,6 +108,9 @@ function createMainBackend(engine: PoseEngine): Backend {
     mode: 'main',
     busy: false,
     onResult: () => {},
+    dispose() {
+      engine.close();
+    },
     submit(video, captureMs) {
       const t0 = performance.now();
       const data = engine.detect(video, t0);
@@ -175,6 +182,12 @@ export class PoseTracker {
       }
     }
     return new PoseTracker(createMainBackend(await createEngine(init)), cfg);
+  }
+
+  /** 認識を止めて資源を解放する（設定を変えて作り直すときに使う） */
+  dispose(): void {
+    this.backend.onResult = () => {};
+    this.backend.dispose();
   }
 
   /** 見失っていなければ最新の（平滑化済みの）姿勢を返す */
