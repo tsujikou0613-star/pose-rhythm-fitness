@@ -1,6 +1,6 @@
 import './style.css';
 import { TrackPlayer } from './audio/player';
-import { BeatTrackSource } from './audio/sources';
+import { BeatTrackSource, FileTrackSource } from './audio/sources';
 import type { Track, TrackSource } from './audio/track';
 import { countCameraFrames, startCamera, stopCamera } from './camera';
 import {
@@ -106,6 +106,24 @@ const showOffset = () => {
 };
 optOffset.addEventListener('input', showOffset);
 showOffset();
+
+// 曲：内蔵ビートか、端末の曲ファイル。ファイルは端末の中だけで読み込む
+const optSong = el<HTMLSelectElement>('optSong');
+const optFile = el<HTMLInputElement>('optFile');
+const showSongRows = () => {
+  const useFile = optSong.value === 'file';
+  el('optFileRow').hidden = !useFile;
+  el('optBpmRow').hidden = useFile;
+};
+optSong.addEventListener('change', showSongRows);
+showSongRows();
+
+/** 設定欄で選ばれている音源と、それを見分けるキー */
+function selectedSource(): { key: string; source: TrackSource } {
+  const file = optSong.value === 'file' ? optFile.files?.[0] : undefined;
+  if (file) return { key: `file/${file.name}/${file.size}/${file.lastModified}`, source: new FileTrackSource(file) };
+  return { key: `beat/${cfg.bpm}`, source: new BeatTrackSource(cfg.bpm) };
+}
 
 /** 設定欄の値を cfg に反映して保存する */
 function applyPlaySettings(): void {
@@ -283,11 +301,12 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
     } catch (err) {
       console.error(err);
       if (id !== loadId) return;
-      trackMessage = err instanceof Error ? err.message : '曲を読み込めませんでした';
+      trackMessage = `${err instanceof Error ? err.message : '曲を読み込めませんでした'}\n右上の⚙で選び直してください`;
     }
   };
-  let loadedKey = `beat/${cfg.bpm}`;
-  void loadTrack(new BeatTrackSource(cfg.bpm));
+  const first = selectedSource();
+  let loadedKey = first.key;
+  void loadTrack(first.source);
 
   // ---- 画面の部品 ----
   const hud = el('hud');
@@ -382,10 +401,10 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
   onSettingsDone = () => {
     resumeAudio();
     applyPlaySettings();
-    const key = `beat/${cfg.bpm}`;
-    if (key !== loadedKey) {
-      loadedKey = key;
-      void loadTrack(new BeatTrackSource(cfg.bpm));
+    const next = selectedSource();
+    if (next.key !== loadedKey) {
+      loadedKey = next.key;
+      void loadTrack(next.source);
     } else {
       makeChart();
     }
@@ -422,7 +441,8 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         if (!track || !chart) return trackMessage;
         if (player.ctx.state !== 'running') return '画面を1回タップしてください\n（音を出せるようにします）';
         if (checkHandsUp(pose, scene.calib, now)) startPlay(scene.calib);
-        return `両手を上げてスタート\n${track.title}・${DIFFICULTIES[cfg.chart.difficulty].label}`;
+        const title = track.title.length > 22 ? `${track.title.slice(0, 21)}…` : track.title;
+        return `両手を上げてスタート\n${title}\n${Math.round(track.analysis.bpm)} BPM・${DIFFICULTIES[cfg.chart.difficulty].label}`;
       }
       case 'playing': {
         const { session, calib } = scene;

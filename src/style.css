@@ -135,8 +135,6 @@ body {
 }
 
 .build {
-  position: absolute;
-  bottom: calc(12px + env(safe-area-inset-bottom));
   margin: 0;
   font: 12px ui-monospace, Consolas, monospace;
   opacity: 0.5;
@@ -189,6 +187,10 @@ body {
   flex-direction: column;
   gap: 6px;
   text-align: left;
+}
+
+.settings label[hidden] {
+  display: none;
 }
 
 .settings label.wide {

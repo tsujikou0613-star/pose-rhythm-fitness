@@ -126,6 +126,47 @@ describe('analyzeBeats（いろいろな曲）', () => {
     expect(heads.filter((h) => trueHeads.some((t) => Math.abs(t - h.time) < 0.05)).length / heads.length).toBeGreaterThan(0.9);
   });
 
+  it('裏拍にもキックが入るリズム（シンコペーション）でも、拍の頭を取り違えない', () => {
+    for (const bpm of [84, 104, 126, 168]) {
+      const beat = 60 / bpm;
+      const duration = 50;
+      const out = new Float32Array(duration * RATE);
+      let seed = 7;
+      const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
+      const add = (t: number, len: number, f: (x: number) => number) => {
+        const i0 = Math.round(t * RATE);
+        for (let i = 0; i < len * RATE && i0 + i < out.length; i++) out[i0 + i]! += f(i / RATE);
+      };
+      const kick = (t: number) => add(t, 0.2, (x) => Math.sin(2 * Math.PI * 60 * x) * Math.exp(-14 * x) * 0.8);
+      const snare = (t: number) => add(t, 0.15, (x) => rnd() * Math.exp(-25 * x) * 0.5);
+      const hat = (t: number) => add(t, 0.04, (x) => rnd() * Math.exp(-90 * x) * 0.2);
+      const truth: number[] = [];
+      for (let i = 0; 1 + i * beat < duration - 2; i++) {
+        const t = 1 + i * beat;
+        truth.push(t);
+        const b = i % 4;
+        // キック：1拍目、2拍目の裏、3拍目 / スネア：2・4拍目 / ハイハット：8分
+        if (b === 0 || b === 2) kick(t);
+        if (b === 1) kick(t + beat / 2);
+        if (b === 1 || b === 3) snare(t);
+        hat(t);
+        hat(t + beat / 2);
+      }
+      // うすく和音を鳴らしておく（無音の背景よりも実際の曲に近い）
+      for (let i = 0; i < out.length; i++) out[i]! += 0.05 * Math.sin((2 * Math.PI * 220 * i) / RATE);
+      const d = downmix([out], RATE);
+      const found = analyzeBeats(d.samples, d.rate);
+      // テンポは正しいか、ちょうど半分・倍（どれでも拍の位置は曲に合う）
+      const ratio = found.bpm / bpm;
+      expect([0.5, 1, 2].some((r) => Math.abs(ratio - r) < 0.02), `${bpm} → ${found.bpm}`).toBe(true);
+      // 見つけた拍は、本当の拍（倍テンポで取った場合は 8分の位置）に乗っている
+      const grid = ratio > 1.5 ? truth.flatMap((t) => [t, t + beat / 2]) : truth;
+      const inside = found.beats.filter((x) => x.time > 3 && x.time < duration - 4);
+      const off = errors(inside, grid).filter((e) => Math.abs(e) > 0.04).length;
+      expect(off / inside.length, `${bpm}`).toBeLessThan(0.05);
+    }
+  });
+
   it('短すぎる音声や無音では、拍なしを返す', () => {
     expect(analyzeBeats(new Float32Array(RATE), RATE).beats).toHaveLength(0);
     expect(analyzeBeats(new Float32Array(RATE * 20), RATE).beats).toHaveLength(0);

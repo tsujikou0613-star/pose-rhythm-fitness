@@ -50,11 +50,22 @@
       <p class="lead first-only">スマホを立てかけて、2m以上離れて全身を映してください。</p>
       <p class="note first-only">カメラ映像は端末の中だけで処理され、外部には送信されません。</p>
       <div class="settings">
+        <label class="wide">
+          曲
+          <select id="optSong">
+            <option value="beat">内蔵ビート</option>
+            <option value="file">端末の曲ファイル</option>
+          </select>
+        </label>
+        <label id="optFileRow" class="wide" hidden>
+          <input id="optFile" type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" />
+          <small>曲は端末の中だけで解析します。外部には送信しません。譜面は曲のリズムから自動で作ります。</small>
+        </label>
         <label>
           難しさ
           <select id="optDifficulty"></select>
         </label>
-        <label>
+        <label id="optBpmRow">
           テンポ
           <select id="optBpm"></select>
         </label>

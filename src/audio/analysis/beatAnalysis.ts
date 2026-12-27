@@ -76,6 +76,7 @@ function extractFeatures(samples: Float32Array, rate: number): Features {
   const buf = new Float32Array(FRAME);
   const mag = new Float32Array(FRAME / 2);
   const prev = new Float32Array(FRAME / 2);
+  const prevLog = new Float32Array(FRAME / 2);
   const flux = new Float32Array(frames);
   const lowFlux = new Float32Array(frames);
   const anyFlux = new Float32Array(frames);
@@ -98,9 +99,11 @@ function extractFeatures(samples: Float32Array, rate: number): Features {
     let low = 0;
     let mid = 0;
     let high = 0;
+    let any = 0;
     for (let b = 1; b < FRAME / 2; b++) {
-      // 対数で圧縮して、小さな音の立ち上がりも拾えるようにする
-      const m = Math.log1p(mag[b]! * 30);
+      // 平方根で軽く圧縮する。小さな音の立ち上がりも拾いつつ、
+      // 大きな音（キックやスネア）が小さな音（ハイハットなど）より強く出るようにする
+      const m = Math.sqrt(mag[b]!);
       const d = m - prev[b]!;
       if (d > 0) {
         if (b <= lowBins) low += d;
@@ -108,13 +111,17 @@ function extractFeatures(samples: Float32Array, rate: number): Features {
         else high += d;
       }
       prev[b] = m;
+      // 裏拍の音の有無を調べるほうは、小さな音も拾えるよう対数で強く圧縮する
+      const lg = Math.log1p(mag[b]! * 30);
+      if (lg > prevLog[b]!) any += lg - prevLog[b]!;
+      prevLog[b] = lg;
     }
     low /= lowBins;
     mid /= midBins - lowBins;
     high /= FRAME / 2 - 1 - midBins;
     flux[f] = f === 0 ? 0 : low + mid + 0.4 * high;
     lowFlux[f] = f === 0 ? 0 : low;
-    anyFlux[f] = f === 0 ? 0 : low + mid + high;
+    anyFlux[f] = f === 0 ? 0 : any;
   }
 
   const frameRate = rate / HOP;
@@ -174,33 +181,36 @@ function estimatePeriod(onset: Float32Array, frameRate: number, o: BeatAnalysisO
     for (let k = -2; k <= 2; k++) v += (raw[i + k] ?? 0) * kernel[k + 2]!;
     onset[i] = v / 9;
   }
-  const ac = new Float32Array(maxLag * 2 + 2);
+  const ac = new Float32Array(maxLag * 4 + 2);
   for (let lag = 1; lag < ac.length; lag++) {
     let s = 0;
     for (let i = 0; i + lag < n; i++) s += onset[i]! * onset[i + lag]!;
     ac[lag] = s / Math.max(1, n - lag);
   }
+  // どの間隔でも同じように出る周期性（細かく刻む音によるもの）を差し引き、
+  // 拍や小節に特有の周期性だけを比べる
+  const floor = percentile(Array.from(ac.subarray(minLag)), 0.5);
+  for (let lag = 0; lag < ac.length; lag++) ac[lag] = ac[lag]! - floor;
+  const at = (lag: number): number => {
+    const i = Math.floor(lag);
+    const f = lag - i;
+    return (ac[i] ?? 0) * (1 - f) + (ac[i + 1] ?? 0) * f;
+  };
+  // 1拍の長さの候補を 0.1 フレーム刻みで調べる。刻みが粗いと、4倍したときに小節の周期からずれてしまう
   let best = minLag;
   let bestScore = -Infinity;
-  const scores = new Float32Array(maxLag + 2);
-  for (let lag = minLag; lag <= maxLag; lag++) {
+  for (let lag = minLag; lag <= maxLag; lag += 0.1) {
     const bpm = (frameRate * 60) / lag;
     const prior = Math.exp(-0.5 * (Math.log2(bpm / o.preferredBpm) / 0.7) ** 2);
-    // 2拍ぶんの間隔でも周期性があれば、そのテンポである可能性が高い
-    const score = (ac[lag]! + 0.5 * ac[lag * 2]!) * prior;
-    scores[lag] = score;
+    // 2拍・4拍（1小節）ぶんの間隔でも周期性があれば、そのテンポである可能性が高い。
+    // 1.5拍のような「拍ではない周期」は、その2倍・4倍が小節に合わないので、ここで落とせる
+    const score = (at(lag) + 0.5 * at(lag * 2) + 0.5 * at(lag * 4)) * prior;
     if (score > bestScore) {
       bestScore = score;
       best = lag;
     }
   }
-  // 前後の値から、1フレームより細かい位置を求める
-  const a = scores[best - 1] ?? 0;
-  const b = scores[best]!;
-  const c = scores[best + 1] ?? 0;
-  const denom = a - 2 * b + c;
-  const shift = best > minLag && best < maxLag && Math.abs(denom) > 1e-12 ? (0.5 * (a - c)) / denom : 0;
-  return best + Math.max(-0.5, Math.min(0.5, shift));
+  return best;
 }
 
 /** 動的計画法で拍のフレーム位置を求める */
