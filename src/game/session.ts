@@ -6,6 +6,7 @@ import { FeverMeter } from './fever';
 import { JumpDetector } from './jump';
 import { Judge, type Grade, type JudgeEvent, type LimbPoint } from './judge';
 import { ScoreKeeper, type ScoreSummary } from './score';
+import { StepCounter } from './steps';
 
 // 1回のプレイ。譜面・判定・スコアをまとめ、描画に必要な情報を出す。画面や音には触れない。
 
@@ -22,8 +23,8 @@ export interface HitEffect {
 /** 確定した判定1つ（効果音を鳴らす側へ渡す） */
 export interface HitEvent {
   grade: Grade;
-  /** 何で取るノーツか。slide はスワイプの終点 */
-  kind: 'hand' | 'foot' | 'jump' | 'slide';
+  /** 何で取るノーツか。slide はスワイプの終点、step はダッシュ区間の1歩、dash はダッシュ区間の結果 */
+  kind: 'hand' | 'foot' | 'jump' | 'slide' | 'step' | 'dash';
   /** この判定のあとのコンボ数 */
   combo: number;
   /** MISS で切れたコンボ数（切れていなければ 0） */
@@ -63,6 +64,28 @@ const SLIDE_CHECKPOINT_RADIUS = 1.4;
  * 始点で待ってから終点へ飛ぶ動きも、先に終点へ行って待つ動きも、中央を通る時刻が大きくずれるので通らない。
  */
 const SLIDE_CHECKPOINT_TIMING = 0.3;
+
+/** 画面に出すダッシュ区間 */
+export interface VisibleDash {
+  /** 0 で予告が出はじめ、1 で始まる。始まったあとは 1 より大きい */
+  progress: number;
+  active: boolean;
+  /** 残り時間の割合（1 で始まったばかり、0 で終わり） */
+  remaining: number;
+  steps: number;
+  /** PERFECT になる歩数 */
+  goal: number;
+  /** 最後に1歩を数えてからの秒数（足元を光らせるのに使う） */
+  sinceStep: number;
+}
+
+interface DashState {
+  time: number;
+  sec: number;
+  goal: number;
+  steps: number;
+  grade: Grade | null;
+}
 
 /** 判定の単位。mid はスワイプの通過点（点数はなく、終点を取れるかどうかだけに使う） */
 interface JudgeNote {
@@ -108,6 +131,10 @@ export class PlaySession {
   /** 玉に合わせて通れた通過点 */
   private readonly passedMids = new Set<number>();
   private readonly jump: JumpDetector | null = null;
+  private readonly steps: StepCounter | null = null;
+  private readonly dashes: DashState[];
+  private readonly jumpIndex: number;
+  private lastStepAt = -Infinity;
   private lastPoseTimeMs = -1;
   private lastSampleTime = -Infinity;
   /** これより前のノーツは描く必要がない */
@@ -125,7 +152,18 @@ export class PlaySession {
     const judgeTargets: Target[] = [...targets];
     const jumpIndex = targets.findIndex((t) => t.move === 'jump');
     const jumpTarget = targets[jumpIndex];
+    this.jumpIndex = jumpIndex;
+    this.dashes = (chart.dashes ?? []).map((d) => ({
+      time: d.time,
+      sec: d.sec,
+      goal: Math.max(2, Math.round(d.sec * cfg.dash.stepsPerSec)),
+      steps: 0,
+      grade: null,
+    }));
     if (jumpTarget) {
+      // 足踏みは、ジャンプより低い上げ方でも数える
+      const stepRise = (jumpTarget.footRadius * cfg.dash.stepRise) / cfg.targets.jumpRise;
+      this.steps = new StepCounter(stepRise, JUMP_FLOOR_WINDOW_SEC);
       this.jump = new JumpDetector(jumpTarget.footRadius, JUMP_FLOOR_WINDOW_SEC);
       judgeTargets[jumpIndex] = { ...jumpTarget, ...JUMP_ON, handRadius: 0.01, footRadius: 0 };
     }
@@ -162,7 +200,8 @@ export class PlaySession {
     });
     this.judge = new Judge(notes, judgeTargets, aspect, cfg.judge);
     this.fever = new FeverMeter(cfg.fever);
-    this.score = new ScoreKeeper(notes.filter((n) => n.part !== 'mid').length, cfg.score);
+    // ダッシュ区間は、1つを1ノーツぶんとして数える
+    this.score = new ScoreKeeper(notes.filter((n) => n.part !== 'mid').length + this.dashes.length, cfg.score);
   }
 
   /**
@@ -184,6 +223,12 @@ export class PlaySession {
       const visible = !!left && !!right && left.v >= min && right.v >= min;
       const airborne = this.jump.feed(captureSongTime, left?.y ?? 0, right?.y ?? 0, visible);
       limbs.push({ kind: 'hand', ...(airborne ? JUMP_ON : JUMP_OFF), v: 1 });
+      // 足踏みは区間の外でも見続ける（床の高さと、上げ下ろしの状態を保つため）。数えるのは区間の中だけ
+      const stepped = this.steps?.feed(captureSongTime, left?.y ?? 0, right?.y ?? 0, visible) ?? 0;
+      const dash = this.dashes.find(
+        (d) => d.grade === null && captureSongTime >= d.time && captureSongTime <= d.time + d.sec,
+      );
+      if (dash && stepped > 0) this.recordStep(dash, captureSongTime);
     }
     this.lastSampleTime = captureSongTime;
     this.record(this.judge.feed({ time: captureSongTime, limbs }), captureSongTime);
@@ -195,6 +240,9 @@ export class PlaySession {
     // ただし体を見失っているときは、0.5秒待って打ち切る
     const judgedUntil = Math.max(this.lastSampleTime, songNow - 0.5);
     this.record(this.judge.advance(judgedUntil), songNow);
+    for (const d of this.dashes) {
+      if (d.grade === null && judgedUntil > d.time + d.sec) this.finishDash(d, songNow);
+    }
     while (this.effects.length > 0 && songNow - this.effects[0]!.at > 1) this.effects.shift();
   }
 
@@ -232,6 +280,64 @@ export class PlaySession {
         feverStart,
       });
     }
+  }
+
+  /** ダッシュ区間の1歩。目標の歩数までは点が入り、コンボが伸び、フィーバーのゲージがたまる */
+  private recordStep(dash: DashState, at: number): void {
+    dash.steps++;
+    this.lastStepAt = at;
+    const counted = dash.steps <= dash.goal;
+    const multiplier = this.fever.multiplier(at);
+    let feverStart = false;
+    if (counted) {
+      this.score.step(this.cfg.dash.stepPoints, multiplier);
+      feverStart = this.fever.add(this.cfg.dash.feverGain, at);
+    }
+    this.newHits.push({
+      grade: 'perfect',
+      kind: 'step',
+      combo: this.score.combo,
+      brokenCombo: 0,
+      fever: counted && multiplier > 1,
+      feverStart,
+    });
+  }
+
+  /** ダッシュ区間の結果を、歩数から決める */
+  private finishDash(dash: DashState, at: number): void {
+    const grade: Grade = dash.steps >= dash.goal ? 'perfect' : dash.steps >= Math.ceil(dash.goal / 2) ? 'good' : 'miss';
+    dash.grade = grade;
+    const before = this.score.combo;
+    const multiplier = this.fever.multiplier(at);
+    this.score.apply({ noteIndex: -1, note: { time: dash.time + dash.sec, target: this.jumpIndex }, grade, errorSec: 0 }, multiplier);
+    const feverStart = this.fever.onGrade(grade, at);
+    if (this.jumpIndex >= 0) this.effects.push({ target: this.jumpIndex, grade, at, id: this.effectCount++ });
+    this.newHits.push({
+      grade,
+      kind: 'dash',
+      combo: this.score.combo,
+      brokenCombo: grade === 'miss' ? before : 0,
+      fever: multiplier > 1 && grade !== 'miss',
+      feverStart,
+    });
+  }
+
+  /** いま画面に出すダッシュ区間（予告中か、区間の途中のもの） */
+  visibleDash(songNow: number): VisibleDash | null {
+    const approach = this.cfg.noteApproachSec * 1.5;
+    for (const d of this.dashes) {
+      if (d.grade !== null || songNow > d.time + d.sec) continue;
+      if (d.time - approach > songNow) return null;
+      return {
+        progress: 1 - (d.time - songNow) / approach,
+        active: songNow >= d.time,
+        remaining: Math.max(0, Math.min(1, (d.time + d.sec - songNow) / d.sec)),
+        steps: d.steps,
+        goal: d.goal,
+        sinceStep: songNow - this.lastStepAt,
+      };
+    }
+    return null;
   }
 
   private slideSecOf(noteIndex: number): number {
@@ -280,7 +386,7 @@ export class PlaySession {
   }
 
   get allJudged(): boolean {
-    return this.judge.finished;
+    return this.judge.finished && this.dashes.every((d) => d.grade !== null);
   }
 
   summary(): ScoreSummary {

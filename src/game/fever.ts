@@ -38,6 +38,17 @@ export class FeverMeter {
     return this.isActive(time) ? this.cfg.multiplier : 1;
   }
 
+  /** ゲージを amount（PERFECT を 1 として）だけためる。これでフィーバーに入ったら true */
+  add(amount: number, time: number): boolean {
+    if (this.isActive(time)) return false;
+    this.gauge += amount / this.cfg.hitsToFill;
+    if (this.gauge < 1 - 1e-9) return false;
+    this.gauge = 0;
+    this.count++;
+    this.until = time + this.cfg.durationSec;
+    return true;
+  }
+
   /** 判定を1つ反映する。この判定でフィーバーに入ったら true */
   onGrade(grade: Grade, time: number): boolean {
     // フィーバー中はゲージを動かさない（終わったら空から、ためなおす）

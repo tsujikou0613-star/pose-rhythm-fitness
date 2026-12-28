@@ -133,6 +133,17 @@ export interface AppConfig {
   judge: JudgeConfig;
   score: ScoreConfig;
   fever: FeverConfig;
+  /** ダッシュ区間（その場の足踏み） */
+  dash: {
+    /** 足首が床からこの高さ（脚の長さ×この値）以上浮いたら、1歩と数える */
+    stepRise: number;
+    /** 1秒あたりこの歩数で PERFECT（区間の長さ×この値が目標の歩数）。その半分で GOOD */
+    stepsPerSec: number;
+    /** 1歩の点数。目標の歩数までしか入らない */
+    stepPoints: number;
+    /** 1歩でたまるフィーバーのゲージ（PERFECT を 1 として） */
+    feverGain: number;
+  };
   /** 手をかざして押すボタン（離れたままの操作） */
   menu: {
     holdMs: number;
@@ -268,6 +279,12 @@ export function loadConfig(search: string): AppConfig {
       comboForMaxBonus: 40,
       maxComboBonus: 2,
     },
+    dash: {
+      stepRise: 0.04,
+      stepsPerSec: 3,
+      stepPoints: 30,
+      feverGain: 0.25,
+    },
     fever: {
       hitsToFill: 20,
       goodGain: 0.5,
@@ -293,14 +310,16 @@ export function loadConfig(search: string): AppConfig {
         footSwitchSec: 0.9,
         footRepeatSec: 0.45,
         afterKickSec: 0.9,
-        jumpAfterLowerSec: 0.7,
+        jumpAfterLowerSec: 0.9,
         jumpRepeatSec: 0.45,
-        afterJumpSec: 0.7,
+        afterJumpSec: 0.9,
         squatRepeatSec: 1.0,
         afterSquatSec: 0.7,
         squatAfterFootSec: 0.7,
         reachAfterSquatSec: 0.45,
         minGapSec: 0.26,
+        dashGapSec: 0.7,
+        dashRepeatSec: 16,
       },
     },
     bpm: 120,

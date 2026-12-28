@@ -46,8 +46,17 @@ export function flattenNotes(notes: readonly Note[]): FlatNote[] {
   return out.sort((a, b) => a.time - b.time);
 }
 
+/** ダッシュ区間。そのあいだはノーツを出さず、その場の足踏みの回数を数える */
+export interface Dash {
+  /** 始まる時刻（曲の先頭からの秒数）と長さ（秒） */
+  time: number;
+  sec: number;
+}
+
 export interface Chart {
   notes: Note[];
+  /** ダッシュ区間（時刻の順）。なければ省略できる */
+  dashes?: Dash[];
 }
 
 /** 譜面の供給元。自動生成のほか、JSON で用意した譜面にも差し替えられるようにするための口 */
@@ -69,12 +78,15 @@ export interface Difficulty {
   slideRate: number;
   /** 盛り上がる小節を、拍ごとに続けて跳ぶ区間（縄とびのような連続ジャンプ）にする確率 */
   jumpRunRate: number;
+  /** 盛り上がる小節から、ダッシュ区間（その場の足踏み）を始める確率と、1曲あたりの上限 */
+  dashRate: number;
+  maxDashes: number;
 }
 
 export const DIFFICULTIES: Record<DifficultyId, Difficulty> = {
-  easy: { label: 'やさしい', intervalSec: 1.3, lowerShare: 0.3, doubleRate: 0, slideRate: 0.12, jumpRunRate: 0.08 },
-  normal: { label: 'ふつう', intervalSec: 0.85, lowerShare: 0.38, doubleRate: 0.15, slideRate: 0.2, jumpRunRate: 0.2 },
-  hard: { label: 'はげしい', intervalSec: 0.58, lowerShare: 0.42, doubleRate: 0.25, slideRate: 0.25, jumpRunRate: 0.3 },
+  easy: { label: 'やさしい', intervalSec: 1.3, lowerShare: 0.3, doubleRate: 0, slideRate: 0.12, jumpRunRate: 0.08, dashRate: 0.15, maxDashes: 1 },
+  normal: { label: 'ふつう', intervalSec: 0.85, lowerShare: 0.38, doubleRate: 0.15, slideRate: 0.2, jumpRunRate: 0.2, dashRate: 0.3, maxDashes: 2 },
+  hard: { label: 'はげしい', intervalSec: 0.58, lowerShare: 0.42, doubleRate: 0.25, slideRate: 0.25, jumpRunRate: 0.3, dashRate: 0.4, maxDashes: 3 },
 };
 
 /** 安全制約。時間はすべて秒 */
@@ -101,27 +113,33 @@ export interface SafetyRules {
   reachAfterSquatSec: number;
   /** ノーツどうしの最小間隔（8分のノーツを置けるかの判断にも使う） */
   minGapSec: number;
+  /** ダッシュ区間の前後に空ける時間（構える・息を整える余裕） */
+  dashGapSec: number;
+  /** ダッシュ区間どうしの間隔 */
+  dashRepeatSec: number;
 }
 
 export const DEFAULT_SAFETY: SafetyRules = {
   footSwitchSec: 0.9,
   footRepeatSec: 0.45,
   afterKickSec: 0.9,
-  jumpAfterLowerSec: 0.7,
+  jumpAfterLowerSec: 0.9,
   jumpRepeatSec: 0.45,
-  afterJumpSec: 0.7,
+  afterJumpSec: 0.9,
   squatRepeatSec: 1.0,
   afterSquatSec: 0.7,
   squatAfterFootSec: 0.7,
   reachAfterSquatSec: 0.45,
   minGapSec: 0.26,
+  dashGapSec: 0.7,
+  dashRepeatSec: 16,
 };
 
 export interface ChartOptions {
   difficulty: Difficulty;
   safety: SafetyRules;
   seed: number;
-  /** 跳ぶノーツを使うか。使わない設定（騒音や着地が気になるとき）では、足としゃがむノーツに置き換える */
+  /** 跳ぶノーツとダッシュ区間を使うか。使わないときは、足としゃがむノーツに置き換える */
   jump: boolean;
   /** 曲の最初と最後の、ノーツを置かない時間（秒） */
   leadInSec: number;
@@ -200,6 +218,21 @@ export function validateChart(chart: Chart, rules: SafetyRules): string[] {
       problems.push(`${i}: スワイプの途中に別のノーツがある`);
     }
   });
+  // ダッシュ区間：前後を含めてノーツがなく、区間どうしも離れている
+  const dashes = chart.dashes ?? [];
+  dashes.forEach((d, i) => {
+    if (!(d.sec > 0)) problems.push(`ダッシュ ${i}: 長さがない`);
+    const from = d.time - rules.dashGapSec + EPS;
+    const to = d.time + d.sec + rules.dashGapSec - EPS;
+    for (const n of chart.notes) {
+      const end = n.time + (n.slideSec ?? 0);
+      if (end > from && n.time < to) problems.push(`ダッシュ ${i} (t=${d.time.toFixed(2)}): 区間やその前後にノーツがある`);
+    }
+    const prev = dashes[i - 1];
+    if (prev && d.time - (prev.time + prev.sec) < rules.dashRepeatSec - EPS) {
+      problems.push(`ダッシュ ${i}: 前のダッシュ区間との間隔が短い`);
+    }
+  });
   // スワイプは始点と終点に分けて、ふつうのノーツと同じ決まりを確かめる
   const notes = flattenNotes(chart.notes);
   for (let i = 0; i < notes.length; i++) {
@@ -270,7 +303,8 @@ export function generateChart(analysis: TrackAnalysis, opts: ChartOptions): Char
   const rng = makeRng(opts.seed);
   const beats = analysis.beats;
   const notes: Note[] = [];
-  if (beats.length < 2) return { notes };
+  const dashes: Dash[] = [];
+  if (beats.length < 2) return { notes, dashes };
 
   const beatSec = median(beats.slice(1).map((b, i) => b.time - beats[i]!.time));
   const barSec = beatSec * 4;
@@ -352,8 +386,32 @@ export function generateChart(analysis: TrackAnalysis, opts: ChartOptions): Char
     return true;
   };
 
+  // ダッシュ区間はおよそ4秒。小節の区切りに合わせ、最後の1拍は息を整える時間として空ける
+  const dashBars = Math.max(1, Math.min(4, Math.round(4 / barSec)));
+  const dashSec = dashBars * barSec - beatSec;
+
   bars.forEach((bar, barIndex) => {
     const energy = bar.reduce((s, b) => s + b.energy, 0) / bar.length;
+
+    // 盛り上がる小節の頭から、ときどきダッシュ区間にする。そのあいだと前後は、ノーツを置かない
+    const head = bar[0]!;
+    const lastDash = dashes[dashes.length - 1];
+    if (
+      opts.jump &&
+      head.indexInBar === 0 &&
+      dashes.length < diff.maxDashes &&
+      energy >= 0.6 &&
+      dashSec >= 2 &&
+      head.time >= opts.leadInSec &&
+      head.time + dashSec <= endTime &&
+      head.time > busyUntil + EPS &&
+      (!lastDash || head.time - (lastDash.time + lastDash.sec) >= safety.dashRepeatSec) &&
+      (flat.length === 0 || head.time - flat[flat.length - 1]!.time >= safety.dashGapSec - EPS) &&
+      rng() < diff.dashRate
+    ) {
+      dashes.push({ time: head.time, sec: dashSec });
+      busyUntil = head.time + dashSec + safety.dashGapSec - 2 * EPS;
+    }
 
     // 2小節ごとに、リズムの型と手の並べ方を選び直す（同じ型を繰り返すと覚えやすく、音楽的になる）
     if (barIndex % 2 === 0) {
@@ -377,7 +435,7 @@ export function generateChart(analysis: TrackAnalysis, opts: ChartOptions): Char
         if (half === 1 && beat.offbeat < 0.3) continue;
         const time = beat.time + (half * beatSec) / 2;
         if (time < opts.leadInSec || time > endTime) continue;
-        if (time <= busyUntil + EPS) continue; // スワイプの途中
+        if (time <= busyUntil + EPS) continue; // スワイプ・連続ジャンプ・ダッシュの途中
 
         // 小節の頭を、ときどきスワイプにする
         if (beat.indexInBar === 0 && half === 0 && time + slideSec <= endTime && rng() < diff.slideRate) {
@@ -410,7 +468,7 @@ export function generateChart(analysis: TrackAnalysis, opts: ChartOptions): Char
     }
   });
 
-  return { notes };
+  return { notes, dashes };
 }
 
 /** 自動生成による譜面の供給元 */

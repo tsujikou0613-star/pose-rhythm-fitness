@@ -608,6 +608,81 @@ export class StageRenderer {
   }
 
   /**
+   * ダッシュ区間を描く。始まる前は、橙色の横棒が「DASH」の文字と一緒に足元へ下りてくる（跳ぶノーツと同じ見せ方）。
+   * 区間のあいだは、足元の線が残り時間に合わせて短くなり、歩数を大きく出す。1歩ごとに線が光る。
+   */
+  drawDash(
+    targets: readonly Target[],
+    origin: { x: number; y: number },
+    dash: { progress: number; active: boolean; remaining: number; steps: number; goal: number; sinceStep: number },
+  ): void {
+    const jumpTarget = targets.find((t) => t.move === 'jump');
+    if (!jumpTarget) return;
+    const { ctx, cfg, viewport: vp } = this;
+    const color = '#ff9d3c';
+    const dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
+    const o = toScreen(vp, origin.x, origin.y, cfg.render.mirror);
+    const floor = toScreen(vp, jumpTarget.x, jumpTarget.y, cfg.render.mirror);
+    let half = this.unit;
+    for (const t of targets) {
+      if (t.move !== 'step') continue;
+      const p = toScreen(vp, t.x, t.y, cfg.render.mirror);
+      half = Math.max(half, Math.abs(p.x - o.x) + t.footRadius * vp.h);
+    }
+    const line = (y: number, w: number, width: number, alpha: number, stroke: string) => {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = width;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(floor.x - w, y);
+      ctx.lineTo(floor.x + w, y);
+      ctx.stroke();
+    };
+    const label = (text: string, y: number, size: number, fill: string) => {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+      ctx.font = `800 ${size}px system-ui, sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = size * 0.18;
+      ctx.strokeStyle = '#05060d';
+      ctx.strokeText(text, floor.x, y);
+      ctx.fillStyle = fill;
+      ctx.fillText(text, floor.x, y);
+    };
+    const size = Math.max(14, this.unit * 0.42);
+
+    if (!dash.active) {
+      // 予告：床の線へ棒が下りてくる
+      const k = Math.max(0, Math.min(1, dash.progress));
+      line(floor.y, half, 10 * dpr, 0.12 + 0.2 * k, color);
+      line(floor.y, half, 3 * dpr, 0.35 + 0.65 * k, color);
+      const y = o.y + (floor.y - o.y) * k;
+      const w = half * (0.25 + 0.75 * k);
+      line(y, w, 14 * dpr, 0.3, color);
+      line(y, w, 5 * dpr, 0.95, '#ffffff');
+      label('DASH', y - size * 0.8, size, color);
+    } else {
+      // 区間中：線の長さが残り時間。1歩ごとに太く光る
+      const hit = Math.max(0, 1 - dash.sinceStep / 0.18);
+      line(floor.y, half, 12 * dpr, 0.15, color);
+      line(floor.y, half * dash.remaining, (16 + 14 * hit) * dpr, 0.35 + 0.3 * hit, color);
+      line(floor.y, half * dash.remaining, (5 + 4 * hit) * dpr, 1, hit > 0 ? '#ffffff' : color);
+      const done = dash.steps >= dash.goal;
+      const big = Math.min(this.canvas.width, this.canvas.height) * 0.13 * (1 + 0.25 * hit);
+      const y = this.canvas.height * 0.24;
+      label('DASH! 足踏み', y - big * 0.85, big * 0.38, color);
+      label(`${dash.steps}`, y, big, done ? PERFECT_COLOR : '#ffffff');
+      label(done ? 'OK!' : `目標 ${dash.goal}`, y + big * 0.75, big * 0.32, done ? PERFECT_COLOR : '#ffffffcc');
+    }
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+    ctx.lineCap = 'butt';
+  }
+
+  /**
    * フィーバー中の背景。画面のふちを金色に光らせ、体の中心から光の筋を出す。
    * strength は 0〜1（入りと終わりでなめらかに変える）、pulse は拍の頭で 1、次の拍へ向けて 0
    */

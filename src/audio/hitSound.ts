@@ -7,7 +7,7 @@
 
 export type HitGrade = 'perfect' | 'good' | 'miss';
 /** 何で取ったノーツか。音の重さを変える */
-export type HitKind = 'hand' | 'foot' | 'jump' | 'slide';
+export type HitKind = 'hand' | 'foot' | 'jump' | 'slide' | 'step' | 'dash';
 
 export interface HitSoundEvent {
   grade: HitGrade;
@@ -109,8 +109,16 @@ export class HitSound {
       if (ev.brokenCombo >= BREAK_FROM) this.comboBreak(t);
       return;
     }
+    if (ev.kind === 'step') {
+      // ダッシュ区間の1歩：短く軽い音。歩数が増えると音程が上がる
+      this.burst(t, 'highpass', 3000, 0.03, 0.35);
+      this.thump(t, 200, 70, 0.1, 0.55);
+      this.bell(t, comboFreq(ev.combo), 0.1, 0.22, false);
+      if (ev.feverStart) this.feverStart(t + 0.05);
+      return;
+    }
     const perfect = ev.grade === 'perfect';
-    const heavy = ev.kind === 'foot' || ev.kind === 'jump';
+    const heavy = ev.kind === 'foot' || ev.kind === 'jump' || ev.kind === 'dash';
     const freq = comboFreq(ev.combo);
 
     // アタック。PERFECT は高く鋭く、GOOD は低くこもらせる
@@ -127,6 +135,8 @@ export class HitSound {
     }
 
     if (ev.kind === 'jump') this.sweep(t, 500, 3200, 0.2, 0.3);
+    // ダッシュ区間をやり切った音
+    if (ev.kind === 'dash') this.fanfare(t + 0.04);
     if (ev.kind === 'slide') {
       // なぞり切った音：駆け上がる3音
       this.sweep(t, 1200, 6000, 0.22, 0.22);

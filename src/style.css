@@ -276,6 +276,11 @@ body {
     0 0 28px #ffb30088;
 }
 
+/* ダッシュ区間のあいだは、歩数を大きく出すのでコンボは隠す */
+.hud.dash .hud-combo {
+  visibility: hidden;
+}
+
 .hud-combo.pop {
   animation: combo-pop 0.18s ease-out;
 }

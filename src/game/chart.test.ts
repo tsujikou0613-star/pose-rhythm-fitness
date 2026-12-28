@@ -117,11 +117,91 @@ describe('generateChart', () => {
   it('盛り上がる部分のほうがノーツが多い', () => {
     const bars = 32;
     const analysis = makeGridAnalysis(120, bars, (b) => (b < 16 ? 0.2 : 0.95));
-    const chart = generateChart(analysis, { ...opts('normal'), leadInSec: 0, tailSec: 0 });
+    // ダッシュ区間と連続ジャンプ（そのあいだはノーツが減る）を除いて比べる
+    const chart = generateChart(analysis, { ...opts('normal'), jump: false, leadInSec: 0, tailSec: 0 });
     const mid = analysis.duration / 2;
     const quiet = chart.notes.filter((n) => n.time < mid).length;
     const loud = chart.notes.filter((n) => n.time >= mid).length;
     expect(loud).toBeGreaterThan(quiet * 1.3);
+  });
+
+  it('ダッシュ区間：盛り上がる小節から始まり、そのあいだと前後にはノーツがない', () => {
+    for (const d of ['easy', 'normal', 'hard'] as const) {
+      let total = 0;
+      for (const seed of [1, 2, 3, 4, 5, 6]) {
+        for (const bpm of [90, 120, 150]) {
+          const analysis = song(bpm, 60);
+          const chart = generateChart(analysis, opts(d, seed));
+          const dashes = chart.dashes!;
+          total += dashes.length;
+          expect(dashes.length, d).toBeLessThanOrEqual(DIFFICULTIES[d].maxDashes);
+          expect(validateChart(chart, DEFAULT_SAFETY), `${d}/${seed}/${bpm}`).toEqual([]);
+          for (const dash of dashes) {
+            // およそ4秒。曲の最初と最後は避ける
+            expect(dash.sec).toBeGreaterThanOrEqual(2);
+            expect(dash.sec).toBeLessThanOrEqual(6);
+            expect(dash.time).toBeGreaterThanOrEqual(3);
+            expect(dash.time + dash.sec).toBeLessThanOrEqual(analysis.duration - 2);
+            const near = chart.notes.filter(
+              (n) => n.time + (n.slideSec ?? 0) > dash.time - 0.7 + 1e-6 && n.time < dash.time + dash.sec + 0.7 - 1e-6,
+            );
+            expect(near, `${d}/${seed}/${bpm}`).toEqual([]);
+          }
+        }
+      }
+      expect(total, d).toBeGreaterThan(0);
+    }
+  });
+
+  it('ダッシュ区間どうしは十分に離れている', () => {
+    for (const seed of [1, 2, 3, 4, 5]) {
+      const dashes = generateChart(song(120, 80), opts('hard', seed)).dashes!;
+      for (let i = 1; i < dashes.length; i++) {
+        expect(dashes[i]!.time - (dashes[i - 1]!.time + dashes[i - 1]!.sec)).toBeGreaterThanOrEqual(16 - 1e-6);
+      }
+    }
+  });
+
+  it('下半身の動き（足・しゃがむ・跳ぶ・ダッシュ）は同時に来ない', () => {
+    for (const d of ['easy', 'normal', 'hard'] as const) {
+      for (const seed of [1, 2, 3, 4, 5, 6, 7, 8]) {
+        for (const bpm of [90, 120, 150, 180]) {
+          const chart = generateChart(song(bpm, 60), opts(d, seed));
+          const lower = chart.notes.filter((n) => isLower(n.target)).map((n) => n.time);
+          // 下半身のノーツどうしは、いちばん短い組み合わせ（同じ足の連続・連続ジャンプ）でも 0.45 秒あく
+          for (let i = 1; i < lower.length; i++) {
+            expect(lower[i]! - lower[i - 1]!, `${d}/${seed}/${bpm}`).toBeGreaterThanOrEqual(0.45 - 1e-6);
+          }
+          // 跳ぶノーツと、足・しゃがむノーツは 0.9 秒あく
+          const timed = chart.notes.filter((n) => isLower(n.target));
+          for (let i = 1; i < timed.length; i++) {
+            const a = TARGET_TABLE[timed[i - 1]!.target]!.move;
+            const b = TARGET_TABLE[timed[i]!.target]!.move;
+            if ((a === 'jump') !== (b === 'jump')) {
+              expect(timed[i]!.time - timed[i - 1]!.time, `${d}/${seed}/${bpm}`).toBeGreaterThanOrEqual(0.9 - 1e-6);
+            }
+          }
+          // ダッシュ区間とは重ならない
+          for (const dash of chart.dashes!) {
+            expect(lower.some((t) => t > dash.time - 0.7 + 1e-6 && t < dash.time + dash.sec + 0.7 - 1e-6)).toBe(false);
+          }
+        }
+      }
+    }
+  });
+
+  it('validateChart は、ダッシュ区間に重なるノーツを見つける', () => {
+    const base = { notes: [{ time: 1, target: 0 }], dashes: [{ time: 4, sec: 3.5 }] };
+    expect(validateChart(base, DEFAULT_SAFETY)).toEqual([]);
+    for (const time of [3.6, 4, 5.5, 7.5, 8]) {
+      const bad = { ...base, notes: [...base.notes, { time, target: 6 }] };
+      expect(validateChart(bad, DEFAULT_SAFETY).length, String(time)).toBeGreaterThan(0);
+    }
+    // スワイプの終わりが前後の余白にかかるのも見つける
+    const slide = { ...base, notes: [{ time: 2.5, target: 2, slideTo: 0, slideSec: 1 }] };
+    expect(validateChart(slide, DEFAULT_SAFETY).length).toBeGreaterThan(0);
+    const close = { notes: [], dashes: [{ time: 4, sec: 3.5 }, { time: 12, sec: 3.5 }] };
+    expect(validateChart(close, DEFAULT_SAFETY).length).toBeGreaterThan(0);
   });
 
   it('全身を使う：下半身のノーツが目安に近い割合で入り、全種類の動きが出る', () => {

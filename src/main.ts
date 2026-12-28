@@ -101,13 +101,11 @@ optTracking.value = isTrackingPreset(savedTracking) ? savedTracking : cfg.tracki
 // 遊び方の設定（難しさ・テンポ・判定タイミング）。端末に保存する
 const optDifficulty = el<HTMLSelectElement>('optDifficulty');
 const optBpm = el<HTMLSelectElement>('optBpm');
-const optJump = el<HTMLSelectElement>('optJump');
 const optSfx = el<HTMLSelectElement>('optSfx');
 const optOffset = el<HTMLInputElement>('optOffset');
 const optOffsetValue = el<HTMLOutputElement>('optOffsetValue');
 const DIFFICULTY_KEY = 'prf.difficulty';
 const BPM_KEY = 'prf.bpm';
-const JUMP_KEY = 'prf.jump';
 const SFX_KEY = 'prf.sfx';
 const OFFSET_KEY = 'prf.offset';
 
@@ -115,7 +113,6 @@ for (const [value, d] of Object.entries(DIFFICULTIES)) optDifficulty.add(new Opt
 for (const bpm of [90, 100, 110, 120, 130, 140, 150]) optBpm.add(new Option(`${bpm} BPM`, String(bpm)));
 const savedDifficulty = readText(DIFFICULTY_KEY);
 optDifficulty.value = savedDifficulty && savedDifficulty in DIFFICULTIES ? savedDifficulty : cfg.chart.difficulty;
-optJump.value = (readText(JUMP_KEY) ?? (cfg.chart.jump ? 'on' : 'off')) === 'off' ? 'off' : 'on';
 const savedSfx = readText(SFX_KEY);
 if (savedSfx !== null && [...optSfx.options].some((o) => o.value === savedSfx)) optSfx.value = savedSfx;
 else optSfx.value = String(cfg.hitSoundVolume);
@@ -181,10 +178,10 @@ const showSongRows = () => {
   el('optFileRow').hidden = optSong.value !== 'add';
   el('optBpmRow').hidden = optSong.value !== 'beat';
   optSongDelete.hidden = !selectedSong();
-  const best = book.best[bestKey(selectedSongKey(), optDifficulty.value, optJump.value !== 'off')];
+  const best = book.best[bestKey(selectedSongKey(), optDifficulty.value, cfg.chart.jump)];
   el('optSongBest').textContent = best ? `ベスト ${best.score.toLocaleString()}（${best.rank}）` : '';
 };
-for (const o of [optSong, optDifficulty, optJump, optBpm]) o.addEventListener('change', showSongRows);
+for (const o of [optSong, optDifficulty, optBpm]) o.addEventListener('change', showSongRows);
 
 /** 曲の選択肢を作り直し、select の曲を選ぶ（なければ内蔵ビート） */
 function rebuildSongOptions(select: string): void {
@@ -254,13 +251,11 @@ function applyPlaySettings(): void {
   writeText(SONG_KEY, optSong.value);
   cfg.chart.difficulty = optDifficulty.value as DifficultyId;
   cfg.bpm = Number(optBpm.value);
-  cfg.chart.jump = optJump.value !== 'off';
   cfg.judgeOffsetMs = Number(optOffset.value);
   cfg.hitSoundVolume = Number(optSfx.value);
   writeText(SFX_KEY, optSfx.value);
   writeText(DIFFICULTY_KEY, cfg.chart.difficulty);
   writeText(BPM_KEY, String(cfg.bpm));
-  writeText(JUMP_KEY, cfg.chart.jump ? 'on' : 'off');
   writeText(OFFSET_KEY, String(cfg.judgeOffsetMs));
 }
 
@@ -712,7 +707,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         for (const hit of session.takeHits()) {
           hitSound.play(hit);
           if (hit.feverStart) burst = { text: `FEVER ×${cfg.fever.multiplier}`, at: songNow };
-          else if (hit.grade !== 'miss' && isMilestone(hit.combo)) burst = { text: `${hit.combo} COMBO!`, at: songNow };
+          else if (hit.grade !== 'miss' && hit.kind !== 'step' && isMilestone(hit.combo)) burst = { text: `${hit.combo} COMBO!`, at: songNow };
         }
 
         const beats = scene.track.analysis.beats;
@@ -734,6 +729,9 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         const visible = session.visibleNotes(songNow);
         renderer.drawNotes(calib.targets, origin, visible);
         renderer.drawJumpNotes(calib.targets, origin, visible);
+        const dash = session.visibleDash(songNow);
+        if (dash) renderer.drawDash(calib.targets, origin, dash);
+        hud.classList.toggle('dash', dash?.active === true);
         renderer.drawEffects(
           calib.targets,
           session.effects.map((e) => ({ target: e.target, grade: e.grade, age: songNow - e.at, id: e.id })),
@@ -806,7 +804,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
   const fakeFrame = (now: number): PoseFrame => {
     if (scene.name === 'playing') {
       const t = player.songTimeAt(now) - cfg.judgeOffsetMs / 1000;
-      return { joints: poseForNotes(scene.chart.notes, scene.calib.targets, t, 0.12, (i) => i % 7 === 6, noteOrigin(scene.calib.body)), timeMs: now };
+      return { joints: poseForNotes(scene.chart.notes, scene.calib.targets, t, 0.12, (i) => i % 7 === 6, noteOrigin(scene.calib.body), scene.chart.dashes), timeMs: now };
     }
     const frame = fakePose(now);
     // 手をかざす操作の確認用：9秒周期のはじめに、左手を「難しさ」、続けて右手を「次の曲」へかざす
