@@ -1,6 +1,6 @@
 import './style.css';
 import { TrackPlayer } from './audio/player';
-import { HitSound } from './audio/hitSound';
+import { HitSound, isMilestone } from './audio/hitSound';
 import { BeatTrackSource, FileTrackSource } from './audio/sources';
 import type { Track, TrackSource } from './audio/track';
 import { countCameraFrames, startCamera, stopCamera } from './camera';
@@ -88,11 +88,13 @@ optTracking.value = isTrackingPreset(savedTracking) ? savedTracking : cfg.tracki
 const optDifficulty = el<HTMLSelectElement>('optDifficulty');
 const optBpm = el<HTMLSelectElement>('optBpm');
 const optJump = el<HTMLSelectElement>('optJump');
+const optSfx = el<HTMLSelectElement>('optSfx');
 const optOffset = el<HTMLInputElement>('optOffset');
 const optOffsetValue = el<HTMLOutputElement>('optOffsetValue');
 const DIFFICULTY_KEY = 'prf.difficulty';
 const BPM_KEY = 'prf.bpm';
 const JUMP_KEY = 'prf.jump';
+const SFX_KEY = 'prf.sfx';
 const OFFSET_KEY = 'prf.offset';
 
 for (const [value, d] of Object.entries(DIFFICULTIES)) optDifficulty.add(new Option(d.label, value));
@@ -100,6 +102,9 @@ for (const bpm of [90, 100, 110, 120, 130, 140, 150]) optBpm.add(new Option(`${b
 const savedDifficulty = readText(DIFFICULTY_KEY);
 optDifficulty.value = savedDifficulty && savedDifficulty in DIFFICULTIES ? savedDifficulty : cfg.chart.difficulty;
 optJump.value = (readText(JUMP_KEY) ?? (cfg.chart.jump ? 'on' : 'off')) === 'off' ? 'off' : 'on';
+const savedSfx = readText(SFX_KEY);
+if (savedSfx !== null && [...optSfx.options].some((o) => o.value === savedSfx)) optSfx.value = savedSfx;
+else optSfx.value = String(cfg.hitSoundVolume);
 const savedBpm = Number(readText(BPM_KEY));
 optBpm.value = String([...optBpm.options].some((o) => Number(o.value) === savedBpm) ? savedBpm : cfg.bpm);
 const savedOffset = Number(readText(OFFSET_KEY) ?? NaN);
@@ -135,6 +140,8 @@ function applyPlaySettings(): void {
   cfg.bpm = Number(optBpm.value);
   cfg.chart.jump = optJump.value !== 'off';
   cfg.judgeOffsetMs = Number(optOffset.value);
+  cfg.hitSoundVolume = Number(optSfx.value);
+  writeText(SFX_KEY, optSfx.value);
   writeText(DIFFICULTY_KEY, cfg.chart.difficulty);
   writeText(BPM_KEY, String(cfg.bpm));
   writeText(JUMP_KEY, cfg.chart.jump ? 'on' : 'off');
@@ -325,6 +332,8 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
   const corner = el<HTMLButtonElement>('cornerButton');
   let shownScore = -1;
   let shownCombo = -1;
+  /** コンボの区切りの演出（出ていなければ null） */
+  let comboBurst: { combo: number; at: number } | null = null;
 
   const showResult = (r: ScoreSummary) => {
     el('resultRank').textContent = r.rank;
@@ -371,6 +380,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
       lostSince: -1,
     };
     shownScore = shownCombo = -1;
+    comboBurst = null;
   };
 
   const endPlay = (sc: Extract<Scene, { name: 'playing' }>, now: number) => {
@@ -462,7 +472,11 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         const raw = cfg.fakePose ? pose : (tracker?.getPose(now, false) ?? null);
         if (raw) session.feedPose(raw, player.songTimeAt(raw.timeMs) - cfg.judgeOffsetMs / 1000);
         session.update(songNow);
-        for (const grade of session.takeGrades()) hitSound.play(grade);
+        hitSound.setVolume(cfg.hitSoundVolume);
+        for (const hit of session.takeHits()) {
+          hitSound.play(hit);
+          if (hit.grade !== 'miss' && isMilestone(hit.combo)) comboBurst = { combo: hit.combo, at: songNow };
+        }
 
         renderer.drawTargets(calib.targets, 0.3);
         const beats = scene.track.analysis.beats;
@@ -478,8 +492,9 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         renderer.drawJumpNotes(calib.targets, origin, visible);
         renderer.drawEffects(
           calib.targets,
-          session.effects.map((e) => ({ target: e.target, grade: e.grade, age: songNow - e.at })),
+          session.effects.map((e) => ({ target: e.target, grade: e.grade, age: songNow - e.at, id: e.id })),
         );
+        if (comboBurst) renderer.drawComboBurst(origin, comboBurst.combo, songNow - comboBurst.at);
         if (songNow < 0) renderer.drawCenterText(String(Math.ceil(-songNow)), 0.9);
 
         if (session.score.score !== shownScore) {
@@ -489,6 +504,10 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         if (session.score.combo !== shownCombo) {
           shownCombo = session.score.combo;
           hudCombo.innerHTML = shownCombo >= 3 ? `${shownCombo}<small>COMBO</small>` : '';
+          // 数字が増えるたびに弾ませる（アニメーションを最初からやり直す）
+          hudCombo.classList.remove('pop');
+          void hudCombo.offsetWidth;
+          if (shownCombo >= 3) hudCombo.classList.add('pop');
         }
         const lastNote = scene.chart.notes.at(-1)?.time ?? 0;
         const endAt = Math.min(scene.track.analysis.duration, lastNote + 2.5);

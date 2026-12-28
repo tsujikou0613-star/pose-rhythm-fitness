@@ -14,6 +14,19 @@ export interface HitEffect {
   grade: Grade;
   /** 発生した曲の時刻（秒） */
   at: number;
+  /** 通し番号（演出の火花の散り方を1つずつ変えるのに使う） */
+  id: number;
+}
+
+/** 確定した判定1つ（効果音を鳴らす側へ渡す） */
+export interface HitEvent {
+  grade: Grade;
+  /** 何で取るノーツか。slide はスワイプの終点 */
+  kind: 'hand' | 'foot' | 'jump' | 'slide';
+  /** この判定のあとのコンボ数 */
+  combo: number;
+  /** MISS で切れたコンボ数（切れていなければ 0） */
+  brokenCombo: number;
 }
 
 export interface VisibleNote {
@@ -77,8 +90,9 @@ const JUMP_OFF = { x: -20, y: -10 };
 export class PlaySession {
   readonly score: ScoreKeeper;
   readonly effects: HitEffect[] = [];
-  /** まだ取り出されていない判定（効果音を鳴らす側が takeGrades で受け取る） */
-  private newGrades: Grade[] = [];
+  /** まだ取り出されていない判定（効果音を鳴らす側が takeHits で受け取る） */
+  private newHits: HitEvent[] = [];
+  private effectCount = 0;
   private readonly judge: Judge;
   /** 判定の単位に分けたノーツ（スワイプは始点・通過点・終点に分かれる） */
   private readonly notes: readonly JudgeNote[];
@@ -95,7 +109,7 @@ export class PlaySession {
 
   constructor(
     chart: Chart,
-    targets: readonly Target[],
+    private readonly targets: readonly Target[],
     aspect: number,
     private readonly cfg: AppConfig,
     /** ノーツが流れ出す中心。スワイプの道筋を決めるのに使う */
@@ -195,9 +209,16 @@ export class PlaySession {
         const traced = slide.mids.every((i) => this.passedMids.has(i));
         if (!traced) ev = { ...ev, grade: 'miss', errorSec: 0 };
       }
+      const before = this.score.combo;
       this.score.apply(ev);
-      this.effects.push({ target: ev.note.target, grade: ev.grade, at });
-      this.newGrades.push(ev.grade);
+      this.effects.push({ target: ev.note.target, grade: ev.grade, at, id: this.effectCount++ });
+      const target = this.targets[ev.note.target];
+      this.newHits.push({
+        grade: ev.grade,
+        kind: target?.move === 'jump' ? 'jump' : part === 'tail' ? 'slide' : target?.kind === 'foot' ? 'foot' : 'hand',
+        combo: this.score.combo,
+        brokenCombo: ev.grade === 'miss' ? before : 0,
+      });
     }
   }
 
@@ -206,9 +227,9 @@ export class PlaySession {
   }
 
   /** 前回の呼び出しのあとに確定した判定を、確定した順に返す */
-  takeGrades(): Grade[] {
-    const out = this.newGrades;
-    this.newGrades = [];
+  takeHits(): HitEvent[] {
+    const out = this.newHits;
+    this.newHits = [];
     return out;
   }
 

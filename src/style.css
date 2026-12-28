@@ -276,6 +276,19 @@ body {
     0 0 28px #ffb30088;
 }
 
+.hud-combo.pop {
+  animation: combo-pop 0.18s ease-out;
+}
+
+@keyframes combo-pop {
+  from {
+    transform: scale(1.35);
+  }
+  to {
+    transform: scale(1);
+  }
+}
+
 .hud-combo small {
   display: block;
   margin-top: -0.3em;

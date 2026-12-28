@@ -25,11 +25,11 @@ function chartOf(difficulty: 'easy' | 'normal' | 'hard'): Chart {
   });
 }
 
-const playerPose = (chart: Chart, t: number, reach: number, lateSec: number) =>
-  poseForNotes(chart.notes, targets, t - lateSec, reach);
+const playerPose = (chart: Chart, t: number, reach: number, lateSec: number, skip?: (i: number) => boolean) =>
+  poseForNotes(chart.notes, targets, t - lateSec, reach, skip);
 
 /** fps 回/秒で姿勢を撮影し、delaySec 遅れて届く環境でプレイする */
-function play(chart: Chart, fps: number, delaySec: number, lateSec = 0) {
+function play(chart: Chart, fps: number, delaySec: number, lateSec = 0, skip?: (i: number) => boolean) {
   const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
   const pending: { arrive: number; pose: PoseFrame; capture: number }[] = [];
   let nextCapture = 0;
@@ -38,7 +38,7 @@ function play(chart: Chart, fps: number, delaySec: number, lateSec = 0) {
       pending.push({
         arrive: now + delaySec,
         capture: now,
-        pose: { joints: playerPose(chart, now, 0.12, lateSec), timeMs: now * 1000 },
+        pose: { joints: playerPose(chart, now, 0.12, lateSec, skip), timeMs: now * 1000 },
       });
       nextCapture += 1 / fps;
     }
@@ -52,13 +52,24 @@ function play(chart: Chart, fps: number, delaySec: number, lateSec = 0) {
 }
 
 describe('PlaySession（譜面・判定・スコアの通し）', () => {
-  it('確定した判定は takeGrades で1回だけ受け取れる（効果音用）', () => {
+  it('確定した判定は takeHits で1回だけ受け取れる（効果音用）', () => {
     const chart = chartOf('normal');
     const s = play(chart, 30, 0.05);
-    const grades = s.takeGrades();
-    expect(grades).toHaveLength(flattenNotes(chart.notes).length);
-    expect(grades.every((g) => g === 'perfect')).toBe(true);
-    expect(s.takeGrades()).toHaveLength(0);
+    const hits = s.takeHits();
+    expect(hits).toHaveLength(flattenNotes(chart.notes).length);
+    expect(hits.every((h) => h.grade === 'perfect')).toBe(true);
+    // コンボは1つずつ増え、ノーツの種類も伝わる
+    expect(hits.map((h) => h.combo)).toEqual(hits.map((_, i) => i + 1));
+    expect(new Set(hits.map((h) => h.kind))).toEqual(new Set(['hand', 'foot', 'jump', 'slide']));
+    expect(s.takeHits()).toHaveLength(0);
+  });
+
+  it('MISS でコンボが切れると、切れたコンボ数が伝わる', () => {
+    const chart = chartOf('normal');
+    const s = play(chart, 30, 0.05, 0, (i) => i === 12);
+    const miss = s.takeHits().find((h) => h.grade === 'miss')!;
+    expect(miss.combo).toBe(0);
+    expect(miss.brokenCombo).toBeGreaterThan(0);
   });
 
   it('自動生成した譜面は、譜面どおりに動けば全部 PERFECT で取れる', () => {

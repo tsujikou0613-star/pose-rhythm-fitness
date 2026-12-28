@@ -12,6 +12,17 @@ function hexToRgb(hex: string): [number, number, number] {
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
+const PERFECT_COLOR = '#ffe066';
+const GOOD_COLOR = '#8dffb0';
+/** 判定の演出を出している時間（秒） */
+const EFFECT_SEC = 0.7;
+
+/** 0〜1 の決まった乱数（同じ引数なら同じ値）。火花の散り方を毎フレーム同じにするために使う */
+function hash(a: number, b: number): number {
+  const v = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453;
+  return v - Math.floor(v);
+}
+
 /** 加算合成で重ねる発光スプライト（放射グラデーションによるぼかし）を作る */
 function makeGlowSprite(color: string, size = 128): HTMLCanvasElement {
   const c = document.createElement('canvas');
@@ -39,6 +50,8 @@ export class StageRenderer {
   private readonly bodyCtx: CanvasRenderingContext2D;
   private readonly handGlow: HTMLCanvasElement;
   private readonly footGlow: HTMLCanvasElement;
+  private readonly perfectGlow: HTMLCanvasElement;
+  private readonly goodGlow: HTMLCanvasElement;
   private readonly trails: Point[][] = TRACKED_POINTS.map(() => []);
   private lastPoseTime = -1;
   private unit = 60;
@@ -53,6 +66,8 @@ export class StageRenderer {
     this.bodyCtx = this.body.getContext('2d')!;
     this.handGlow = makeGlowSprite(cfg.render.handGlowColor);
     this.footGlow = makeGlowSprite(cfg.render.footGlowColor);
+    this.perfectGlow = makeGlowSprite(PERFECT_COLOR);
+    this.goodGlow = makeGlowSprite(GOOD_COLOR);
     this.resize();
     window.addEventListener('resize', () => this.resize());
   }
@@ -489,26 +504,86 @@ export class StageRenderer {
     ctx.lineCap = 'butt';
   }
 
-  /** 判定の演出（ヒットの輪と文字）。age は発生からの秒数 */
+  /**
+   * 判定の演出（閃光・広がる輪・飛び散る火花・文字）。age は発生からの秒数。
+   * id は演出の通し番号で、火花の散り方を1つずつ変えるのに使う
+   */
   drawEffects(
     targets: readonly Target[],
-    effects: readonly { target: number; grade: 'perfect' | 'good' | 'miss'; age: number }[],
+    effects: readonly { target: number; grade: 'perfect' | 'good' | 'miss'; age: number; id?: number }[],
   ): void {
     const { ctx, cfg, viewport: vp } = this;
+    const dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (const e of effects) {
       const t = targets[e.target];
-      if (!t || e.age < 0 || e.age > 0.7) continue;
+      if (!t || e.age < 0 || e.age > EFFECT_SEC) continue;
       const p = toScreen(vp, t.x, t.y, cfg.render.mirror);
-      const r = t.move === 'jump' ? this.unit * 0.45 : (t.kind === 'foot' ? t.footRadius : t.handRadius) * vp.h;
-      const k = e.age / 0.7;
-      const color = e.grade === 'perfect' ? '#ffe066' : e.grade === 'good' ? '#8dffb0' : '#ff6b7a';
+      const jump = t.move === 'jump';
+      const r = jump ? this.unit * 0.45 : (t.kind === 'foot' ? t.footRadius : t.handRadius) * vp.h;
+      const k = e.age / EFFECT_SEC;
+      // 最初に勢いよく広がり、だんだん止まる
+      const out = 1 - (1 - k) ** 3;
+      const perfect = e.grade === 'perfect';
+      const color = perfect ? PERFECT_COLOR : e.grade === 'good' ? GOOD_COLOR : '#ff6b7a';
       if (e.grade !== 'miss') {
-        this.glowRing(p.x, p.y, r * (1 + k * 1.2), color, 1 - k);
-        if (e.grade === 'perfect') this.glowRing(p.x, p.y, r * (1 + k * 2), '#ffffff', (1 - k) * 0.6);
+        const sprite = perfect ? this.perfectGlow : this.goodGlow;
+        ctx.globalCompositeOperation = 'lighter';
+
+        // 閃光：取った瞬間にターゲットが強く光る
+        const flash = Math.max(0, 1 - e.age / 0.16);
+        if (flash > 0) {
+          const s = r * (perfect ? 5.5 : 4) * (0.6 + 0.4 * flash);
+          ctx.globalAlpha = flash;
+          ctx.drawImage(sprite, p.x - s / 2, p.y - s / 2, s, s);
+          ctx.globalAlpha = flash * 0.5;
+          ctx.fillStyle = '#ffffff';
+          ctx.beginPath();
+          ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // 跳ぶノーツは、床の線が左右へ走る
+        if (jump) {
+          const w = this.unit * (1 + 3 * out);
+          for (const [width, a] of [
+            [14, 0.3],
+            [4, 1],
+          ] as const) {
+            ctx.globalAlpha = (1 - k) * a;
+            ctx.strokeStyle = color;
+            ctx.lineWidth = width * dpr;
+            ctx.beginPath();
+            ctx.moveTo(p.x - w, p.y);
+            ctx.lineTo(p.x + w, p.y);
+            ctx.stroke();
+          }
+        }
+
+        // 火花：四方へ飛び散り、少し落ちながら消える
+        const count = perfect ? 14 : 8;
+        const seed = e.id ?? e.target;
+        for (let i = 0; i < count; i++) {
+          const ang = ((i + hash(seed, i)) / count) * Math.PI * 2;
+          const reach = r * (perfect ? 3.2 : 2.2) * (0.55 + 0.45 * hash(seed + 7, i));
+          const d = r * 0.6 + reach * out;
+          const x = p.x + Math.cos(ang) * d;
+          const y = p.y + Math.sin(ang) * d * (jump ? 0.5 : 1) - (jump ? r * 2 * out : 0) + r * 0.8 * k * k;
+          const s = r * (perfect ? 2.2 : 1.6) * (1 - k * 0.8) * (0.6 + 0.6 * hash(seed + 13, i));
+          ctx.globalAlpha = Math.min(1, (1 - k) * 1.6);
+          ctx.drawImage(sprite, x - s / 2, y - s / 2, s, s);
+        }
+        ctx.globalCompositeOperation = 'source-over';
+        ctx.globalAlpha = 1;
+
+        // 広がる輪
+        this.glowRing(p.x, p.y, r * (1 + out * 1.4), color, 1 - k);
+        if (perfect) this.glowRing(p.x, p.y, r * (1 + out * 2.4), '#ffffff', (1 - k) * 0.7);
       }
-      const size = Math.max(14, this.unit * (e.grade === 'miss' ? 0.3 : 0.4));
+      // 文字は出た瞬間だけ大きく、すぐ元の大きさに戻る
+      const pop = 1 + (e.grade === 'miss' ? 0 : 0.7) * Math.max(0, 1 - e.age / 0.12);
+      const size = Math.max(14, this.unit * (e.grade === 'miss' ? 0.3 : 0.42)) * pop;
       ctx.font = `800 ${size}px system-ui, sans-serif`;
       ctx.globalAlpha = 1 - k * k;
       ctx.lineWidth = size * 0.18;
@@ -530,6 +605,33 @@ export class StageRenderer {
     const o = toScreen(this.viewport, origin.x, origin.y, this.cfg.render.mirror);
     const a = (1 - phase) * (strong ? 0.5 : 0.25);
     if (a > 0.01) this.glowRing(o.x, o.y, this.unit * (0.2 + 0.5 * phase), '#ffffff', a);
+  }
+
+  /** コンボの区切りの演出。画面の上寄りに「50 COMBO!」と出し、輪を大きく広げる。age は発生からの秒数 */
+  drawComboBurst(origin: { x: number; y: number }, combo: number, age: number): void {
+    if (age < 0 || age > 1.2) return;
+    const { ctx } = this;
+    const k = age / 1.2;
+    const out = 1 - (1 - k) ** 3;
+    const o = toScreen(this.viewport, origin.x, origin.y, this.cfg.render.mirror);
+    const reach = Math.max(this.canvas.width, this.canvas.height) * 0.6;
+    this.glowRing(o.x, o.y, this.unit * 0.5 + reach * out, PERFECT_COLOR, (1 - k) * 0.8);
+    this.glowRing(o.x, o.y, this.unit * 0.3 + reach * 0.7 * out, '#ffffff', (1 - k) * 0.5);
+
+    const pop = 1 + 0.6 * Math.max(0, 1 - age / 0.15);
+    const size = Math.min(this.canvas.width, this.canvas.height) * 0.1 * pop;
+    const text = `${combo} COMBO!`;
+    const y = this.canvas.height * 0.24;
+    ctx.font = `800 ${size}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.globalAlpha = Math.min(1, (1 - k) * 2.5);
+    ctx.lineWidth = size * 0.16;
+    ctx.strokeStyle = '#05060d';
+    ctx.strokeText(text, this.canvas.width / 2, y);
+    ctx.fillStyle = PERFECT_COLOR;
+    ctx.fillText(text, this.canvas.width / 2, y);
+    ctx.globalAlpha = 1;
   }
 
   /** 画面の中央に大きな文字を出す（カウントダウンなど） */

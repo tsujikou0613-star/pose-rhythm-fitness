@@ -254,7 +254,7 @@ export function loadConfig(search: string): AppConfig {
       maxComboBonus: 2,
     },
     noteApproachSec: 1.3,
-    hitSoundVolume: 0.35,
+    hitSoundVolume: 0.45,
     chart: {
       difficulty: 'normal',
       jump: true,
