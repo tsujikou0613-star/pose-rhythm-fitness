@@ -503,6 +503,8 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
   /** 両手を上げてから曲が始まるまでの秒数（カウントダウン） */
   const PRE_ROLL_SEC = 3;
   let settingsOpen = false;
+  /** リザルト中に体を見失った時刻（見えていれば -1） */
+  let resultLostSince = -1;
 
   const startPlay = (calib: Calibration) => {
     if (!track || !chart) return;
@@ -560,6 +562,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
     }
     showResult(summary, { moveM, isBest, previous });
     scene = { name: 'result', calib: sc.calib, since: now };
+    resultLostSince = -1;
     handsUp.reset();
     dwell.reset();
   };
@@ -615,19 +618,34 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
   /** 選べる曲（内蔵ビートと、ライブラリの曲） */
   const songChoices = () => ['beat', ...songs.map(songValue)];
   const menuLabel = (id: MenuSpot['id']): string =>
-    id === 'prev' ? '◀\n前の曲' : id === 'next' ? '▶\n次の曲' : `難しさ\n${DIFFICULTIES[cfg.chart.difficulty].label}`;
+    id === 'prev'
+      ? '◀\n前の曲'
+      : id === 'next'
+        ? '▶\n次の曲'
+        : id === 'measure'
+          ? '体格を\n測り直す'
+          : `難しさ\n${DIFFICULTIES[cfg.chart.difficulty].label}`;
 
   /** ボタンを描き、押されたものがあれば処理する。押されたら true */
   const updateMenu = (pose: PoseFrame, calib: Calibration, now: number): boolean => {
     const many = songChoices().length > 1;
     const spots = layoutMenu(calib.body, calib.aspect, cfg.targets, cfg.menu.radius).filter(
-      (s) => s.id === 'difficulty' || many,
+      (s) => many || (s.id !== 'prev' && s.id !== 'next'),
     );
     const hands = [LM.LEFT_WRIST, LM.RIGHT_WRIST].map((i) => pose.joints[i] ?? { x: 0, y: 0, v: 0 });
     const state = dwell.update(spots, hands, calib.aspect, now);
     for (const s of spots) renderer.drawMenuButton(s.x, s.y, s.radius, menuLabel(s.id), state.progress[s.id] ?? 0);
     const id = state.pressed as MenuSpot['id'] | null;
     if (!id) return false;
+    hitSound.setVolume(cfg.hitSoundVolume);
+    hitSound.tick();
+    if (id === 'measure') {
+      // 遊ぶ人が交代したとき：体格の測定からやり直す
+      resultEl.hidden = true;
+      calibrator.reset();
+      scene = { name: 'calibrating' };
+      return true;
+    }
     if (id === 'difficulty') {
       const ids = Object.keys(DIFFICULTIES);
       optDifficulty.value = ids[(ids.indexOf(optDifficulty.value) + 1) % ids.length]!;
@@ -638,8 +656,6 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
     }
     showSongRows();
     applySelection();
-    hitSound.setVolume(cfg.hitSoundVolume);
-    hitSound.tick();
     return true;
   };
 
@@ -669,7 +685,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         }
         scene.lostSince = -1;
         if (player.ctx.state !== 'running') return '画面を1回タップしてください\n（音を出せるようにします）';
-        if (updateMenu(pose, scene.calib, now)) return trackMessage;
+        if (updateMenu(pose, scene.calib, now)) return '';
         if (!track || !chart) return trackMessage;
         if (checkHandsUp(pose, scene.calib, now)) startPlay(scene.calib);
         const title = track.title.length > 22 ? `${track.title.slice(0, 21)}…` : track.title;
@@ -761,13 +777,24 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
       }
       case 'result': {
         renderer.drawTargets(scene.calib.targets, 0.2);
+        // しばらく画面の外へ出たら、遊ぶ人が交代したとみなして測り直す（待機中と同じ）
+        if (pose) resultLostSince = -1;
+        else if (resultLostSince < 0) resultLostSince = now;
+        else if (now - resultLostSince > cfg.calibration.lostResetMs) {
+          resultLostSince = -1;
+          resultEl.hidden = true;
+          calibrator.reset();
+          scene = { name: 'calibrating' };
+          return '';
+        }
         // 終わった直後の姿勢で誤って反応しないよう、少し待ってから受け付ける
         if (!pose || now - scene.since < 1500) return '';
-        if (updateMenu(pose, scene.calib, now)) {
-          // 曲や難しさを変えたら、リザルトを閉じて待機に戻る
+        const { calib } = scene;
+        if (updateMenu(pose, calib, now)) {
+          // 曲や難しさを変えたら、リザルトを閉じて待機に戻る（測り直しのときは、測定の画面へ移っている）
           resultEl.hidden = true;
-          scene = { name: 'standby', calib: scene.calib, lostSince: -1 };
-          return trackMessage;
+          if ((scene as Scene).name === 'result') scene = { name: 'standby', calib, lostSince: -1 };
+          return '';
         }
         if (track && chart && checkHandsUp(pose, scene.calib, now)) startPlay(scene.calib);
         return '';
@@ -790,7 +817,9 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         const s = spots.find((x) => x.id === id)!;
         frame.joints[wrist] = { x: s.x, y: s.y, v: 0.9 };
       };
-      if (t > 500 && t < 1800) put('difficulty', LM.LEFT_WRIST);
+      if (cfg.fakeMenu === 'measure') {
+        if (t > 500 && t < 1800) put('measure', LM.RIGHT_WRIST);
+      } else if (t > 500 && t < 1800) put('difficulty', LM.LEFT_WRIST);
       else if (t > 2200 && t < 3500) put('next', LM.RIGHT_WRIST);
     }
     return frame;

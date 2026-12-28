@@ -41,8 +41,8 @@ export interface AppConfig {
   benchmarkNow: boolean;
   /** カメラを使わず、合成した姿勢で動かす（カメラのない環境での動作確認用） */
   fakePose: boolean;
-  /** 合成した姿勢で、手をかざす操作も試す（?fake=menu） */
-  fakeMenu: boolean;
+  /** 合成した姿勢で、手をかざす操作も試す（?fake=menu で難しさと次の曲、?fake=measure で体格の測り直し） */
+  fakeMenu: 'menu' | 'measure' | null;
   camera: {
     /** カメラに要求する解像度（横長基準）。縦持ちでは端末側で縦横が入れ替わる */
     width: number;
@@ -200,8 +200,8 @@ export function loadConfig(search: string): AppConfig {
     debug: debugRaw !== null && debugRaw !== '0',
     benchmark: p.get('bench') === '1' || p.get('bench') === 'now',
     benchmarkNow: p.get('bench') === 'now',
-    fakePose: p.get('fake') === '1' || p.get('fake') === 'menu',
-    fakeMenu: p.get('fake') === 'menu',
+    fakePose: ['1', 'menu', 'measure'].includes(p.get('fake') ?? ''),
+    fakeMenu: p.get('fake') === 'menu' ? 'menu' : p.get('fake') === 'measure' ? 'measure' : null,
     camera: {
       width: num(p, 'w', 640),
       height: num(p, 'h', 480),

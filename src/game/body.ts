@@ -232,7 +232,7 @@ export function layoutTargets(body: BodyMeasure, aspect: number, cfg: AppConfig[
 
 /** 手をかざして押すボタンの位置 */
 export interface MenuSpot {
-  id: 'prev' | 'next' | 'difficulty';
+  id: 'prev' | 'next' | 'difficulty' | 'measure';
   x: number;
   y: number;
   radius: number;
@@ -241,6 +241,7 @@ export interface MenuSpot {
 /**
  * 離れたまま操作するためのボタンを配置する。
  *  - 前の曲：左手を真横へ / 次の曲：右手を真横へ / 難しさ：左手を斜め上へ
+ *  - 体格の測り直し：右手を斜め上へ（遊ぶ人が交代したときに使う）
  * 両手を上げる（スタート）動きでは長くとどまらない位置にしている。
  */
 export function layoutMenu(body: BodyMeasure, aspect: number, cfg: AppConfig['targets'], radiusScale: number): MenuSpot[] {
@@ -255,6 +256,7 @@ export function layoutMenu(body: BodyMeasure, aspect: number, cfg: AppConfig['ta
     { id: 'prev', ...at(body.leftShoulder, 1, 92), radius },
     { id: 'next', ...at(body.rightShoulder, -1, 92), radius },
     { id: 'difficulty', ...at(body.leftShoulder, 1, 45), radius },
+    { id: 'measure', ...at(body.rightShoulder, -1, 45), radius },
   ];
 }
 

@@ -257,7 +257,9 @@ describe('操作ボタンの配置', () => {
   const spots = layoutMenu(body, ASPECT, cfg.targets, cfg.menu.radius);
   const by = (id: string) => spots.find((s) => s.id === id)!;
 
-  it('前の曲は本人の左、次の曲は右、難しさは左の斜め上', () => {
+  it('前の曲は本人の左、次の曲は右、難しさは左の斜め上、測り直しは右の斜め上', () => {
+    expect(by('measure').x).toBeLessThan(body.rightShoulder.x);
+    expect(by('measure').y).toBeCloseTo(by('difficulty').y);
     // 鏡像化前の映像では、本人の左が x の大きい側
     expect(by('prev').x).toBeGreaterThan(body.leftShoulder.x);
     expect(by('next').x).toBeLessThan(body.rightShoulder.x);
@@ -274,6 +276,8 @@ describe('操作ボタンの配置', () => {
     }
     // 上のターゲット（両手を上げるあたり）とも重ならない
     const targets = layoutTargets(body, ASPECT, cfg.targets);
-    for (const t of targets.slice(0, 2)) expect(d(t, by('difficulty'))).toBeGreaterThan(by('difficulty').radius);
+    for (const t of targets.slice(0, 2)) {
+      for (const id of ['difficulty', 'measure']) expect(d(t, by(id))).toBeGreaterThan(by(id).radius);
+    }
   });
 });
