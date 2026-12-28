@@ -67,8 +67,10 @@ const SLIDE_CHECKPOINT_TIMING = 0.3;
 
 /** 画面に出すダッシュ区間 */
 export interface VisibleDash {
-  /** 0 で予告が出はじめ、1 で始まる。始まったあとは 1 より大きい */
-  progress: number;
+  /** 流れてくる面の先頭の位置。0 で体の中心を出発、1 で床の線に着く（＝区間の始まり）。そのあとは 1 より大きい */
+  head: number;
+  /** 面のうしろの端の位置。1 で床の線に着く（＝区間の終わり） */
+  tail: number;
   active: boolean;
   /** 残り時間の割合（1 で始まったばかり、0 で終わり） */
   remaining: number;
@@ -324,12 +326,13 @@ export class PlaySession {
 
   /** いま画面に出すダッシュ区間（予告中か、区間の途中のもの） */
   visibleDash(songNow: number): VisibleDash | null {
-    const approach = this.cfg.noteApproachSec * 1.5;
+    const approach = this.cfg.noteApproachSec;
     for (const d of this.dashes) {
       if (d.grade !== null || songNow > d.time + d.sec) continue;
       if (d.time - approach > songNow) return null;
       return {
-        progress: 1 - (d.time - songNow) / approach,
+        head: 1 - (d.time - songNow) / approach,
+        tail: 1 - (d.time + d.sec - songNow) / approach,
         active: songNow >= d.time,
         remaining: Math.max(0, Math.min(1, (d.time + d.sec - songNow) / d.sec)),
         steps: d.steps,

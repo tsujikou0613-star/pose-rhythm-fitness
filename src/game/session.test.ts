@@ -271,11 +271,15 @@ describe('PlaySession（譜面・判定・スコアの通し）', () => {
       expect(s.visibleDash(0)).toBeNull();
       const before = s.visibleDash(1.5)!;
       expect(before.active).toBe(false);
-      expect(before.progress).toBeGreaterThan(0);
-      expect(before.progress).toBeLessThan(1);
+      expect(before.head).toBeGreaterThan(0);
+      expect(before.head).toBeLessThan(1);
+      expect(before.tail).toBeLessThan(0);
       const mid = s.visibleDash(4)!;
       expect(mid.active).toBe(true);
       expect(mid.remaining).toBeCloseTo(0.5);
+      expect(mid.head).toBeGreaterThan(1);
+      // 終わりの瞬間に、面のうしろの端が床の線に着く
+      expect(s.visibleDash(6 - 1e-9)!.tail).toBeCloseTo(1, 6);
       expect(mid.goal).toBe(goal);
       s.update(10);
       expect(s.visibleDash(10)).toBeNull();

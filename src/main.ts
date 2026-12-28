@@ -102,17 +102,21 @@ optTracking.value = isTrackingPreset(savedTracking) ? savedTracking : cfg.tracki
 const optDifficulty = el<HTMLSelectElement>('optDifficulty');
 const optBpm = el<HTMLSelectElement>('optBpm');
 const optSfx = el<HTMLSelectElement>('optSfx');
+const optNight = el<HTMLSelectElement>('optNight');
 const optOffset = el<HTMLInputElement>('optOffset');
 const optOffsetValue = el<HTMLOutputElement>('optOffsetValue');
 const DIFFICULTY_KEY = 'prf.difficulty';
 const BPM_KEY = 'prf.bpm';
 const SFX_KEY = 'prf.sfx';
+// 深夜モード：足音の出る動き（ジャンプ・連続ジャンプ・もも上げ）を出さない
+const NIGHT_KEY = 'prf.night';
 const OFFSET_KEY = 'prf.offset';
 
 for (const [value, d] of Object.entries(DIFFICULTIES)) optDifficulty.add(new Option(d.label, value));
 for (const bpm of [90, 100, 110, 120, 130, 140, 150]) optBpm.add(new Option(`${bpm} BPM`, String(bpm)));
 const savedDifficulty = readText(DIFFICULTY_KEY);
 optDifficulty.value = savedDifficulty && savedDifficulty in DIFFICULTIES ? savedDifficulty : cfg.chart.difficulty;
+optNight.value = readText(NIGHT_KEY) === 'on' || !cfg.chart.jump ? 'on' : 'off';
 const savedSfx = readText(SFX_KEY);
 if (savedSfx !== null && [...optSfx.options].some((o) => o.value === savedSfx)) optSfx.value = savedSfx;
 else optSfx.value = String(cfg.hitSoundVolume);
@@ -178,10 +182,10 @@ const showSongRows = () => {
   el('optFileRow').hidden = optSong.value !== 'add';
   el('optBpmRow').hidden = optSong.value !== 'beat';
   optSongDelete.hidden = !selectedSong();
-  const best = book.best[bestKey(selectedSongKey(), optDifficulty.value, cfg.chart.jump)];
+  const best = book.best[bestKey(selectedSongKey(), optDifficulty.value, optNight.value !== 'on')];
   el('optSongBest').textContent = best ? `ベスト ${best.score.toLocaleString()}（${best.rank}）` : '';
 };
-for (const o of [optSong, optDifficulty, optBpm]) o.addEventListener('change', showSongRows);
+for (const o of [optSong, optDifficulty, optNight, optBpm]) o.addEventListener('change', showSongRows);
 
 /** 曲の選択肢を作り直し、select の曲を選ぶ（なければ内蔵ビート） */
 function rebuildSongOptions(select: string): void {
@@ -252,6 +256,8 @@ function applyPlaySettings(): void {
   cfg.chart.difficulty = optDifficulty.value as DifficultyId;
   cfg.bpm = Number(optBpm.value);
   cfg.judgeOffsetMs = Number(optOffset.value);
+  cfg.chart.jump = optNight.value !== 'on';
+  writeText(NIGHT_KEY, optNight.value);
   cfg.hitSoundVolume = Number(optSfx.value);
   writeText(SFX_KEY, optSfx.value);
   writeText(DIFFICULTY_KEY, cfg.chart.difficulty);
@@ -688,7 +694,8 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         const place = choices.length > 1 ? `（${choices.indexOf(optSong.value) + 1}/${choices.length}）` : '';
         const best = book.best[bestKey(loadedKey, cfg.chart.difficulty, cfg.chart.jump)];
         const bestLine = best ? `\nベスト ${best.score.toLocaleString()}（${best.rank}）` : '';
-        return `両手を上げてスタート\n♪ ${title}${place}\n${Math.round(track.analysis.bpm)} BPM・${DIFFICULTIES[cfg.chart.difficulty].label}${bestLine}`;
+        const night = cfg.chart.jump ? '' : '・深夜モード';
+        return `両手を上げてスタート\n♪ ${title}${place}\n${Math.round(track.analysis.bpm)} BPM・${DIFFICULTIES[cfg.chart.difficulty].label}${night}${bestLine}`;
       }
       case 'playing': {
         const { session, calib } = scene;
@@ -730,7 +737,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         renderer.drawNotes(calib.targets, origin, visible);
         renderer.drawJumpNotes(calib.targets, origin, visible);
         const dash = session.visibleDash(songNow);
-        if (dash) renderer.drawDash(calib.targets, origin, dash);
+        if (dash) renderer.drawDash(calib.targets, origin, dash, songNow);
         hud.classList.toggle('dash', dash?.active === true);
         renderer.drawEffects(
           calib.targets,

@@ -608,13 +608,16 @@ export class StageRenderer {
   }
 
   /**
-   * ダッシュ区間を描く。始まる前は、橙色の横棒が「DASH」の文字と一緒に足元へ下りてくる（跳ぶノーツと同じ見せ方）。
-   * 区間のあいだは、足元の線が残り時間に合わせて短くなり、歩数を大きく出す。1歩ごとに線が光る。
+   * もも上げの区間を描く。足の下を流れていく、じゅうたんのような面で表す。
+   * 面は体の中心から足元へ向かって広がりながら流れ、先頭が床の線に着いたら開始。
+   * そのあと面のうしろの端が通りすぎるまで、足の下を流れ続ける。そのあいだ、ももを上げて足踏みする。
+   * head と tail は面の先頭とうしろの端の位置（0 で体の中心、1 で床の線）。
    */
   drawDash(
     targets: readonly Target[],
     origin: { x: number; y: number },
-    dash: { progress: number; active: boolean; remaining: number; steps: number; goal: number; sinceStep: number },
+    dash: { head: number; tail: number; active: boolean; steps: number; goal: number; sinceStep: number },
+    timeSec: number,
   ): void {
     const jumpTarget = targets.find((t) => t.move === 'jump');
     if (!jumpTarget) return;
@@ -629,17 +632,80 @@ export class StageRenderer {
       const p = toScreen(vp, t.x, t.y, cfg.render.mirror);
       half = Math.max(half, Math.abs(p.x - o.x) + t.footRadius * vp.h);
     }
-    const line = (y: number, w: number, width: number, alpha: number, stroke: string) => {
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = alpha;
-      ctx.strokeStyle = stroke;
-      ctx.lineWidth = width;
-      ctx.lineCap = 'round';
+    // 面は床の線を少し通りすぎたところ（足の下）で消える
+    const END = 1.3;
+    const yAt = (k: number) => o.y + (floor.y - o.y) * k;
+    const wAt = (k: number) => half * (0.25 + 0.75 * k);
+    const hit = Math.max(0, 1 - dash.sinceStep / 0.18);
+    const from = Math.max(0, dash.tail);
+    const to = Math.min(END, dash.head);
+
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.lineCap = 'round';
+    // 床の線（ここが足の位置）
+    ctx.strokeStyle = color;
+    for (const [width, a] of [
+      [10, 0.2],
+      [3, 0.8],
+    ] as const) {
+      ctx.globalAlpha = a;
+      ctx.lineWidth = width * dpr;
       ctx.beginPath();
-      ctx.moveTo(floor.x - w, y);
-      ctx.lineTo(floor.x + w, y);
+      ctx.moveTo(floor.x - half, floor.y);
+      ctx.lineTo(floor.x + half, floor.y);
       ctx.stroke();
-    };
+    }
+
+    if (to > from) {
+      // 面：手前（下）ほど明るい。1歩ごとに全体が光る
+      const grad = ctx.createLinearGradient(0, yAt(from), 0, yAt(to));
+      grad.addColorStop(0, 'rgba(255,157,60,0.10)');
+      grad.addColorStop(1, 'rgba(255,157,60,0.42)');
+      ctx.globalAlpha = 0.75 + 0.25 * hit;
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.moveTo(floor.x - wAt(from), yAt(from));
+      ctx.lineTo(floor.x + wAt(from), yAt(from));
+      ctx.lineTo(floor.x + wAt(to), yAt(to));
+      ctx.lineTo(floor.x - wAt(to), yAt(to));
+      ctx.closePath();
+      ctx.fill();
+
+      // 面の上のしま模様：面と一緒に流れる
+      const gap = 0.11;
+      ctx.strokeStyle = '#ffd9a8';
+      ctx.lineWidth = 3 * dpr;
+      for (let k = dash.head - gap; k > from; k -= gap) {
+        if (k >= to) continue;
+        ctx.globalAlpha = 0.25 + 0.35 * Math.min(1, k) + 0.3 * hit;
+        ctx.beginPath();
+        ctx.moveTo(floor.x - wAt(k) * 0.92, yAt(k));
+        ctx.lineTo(floor.x + wAt(k) * 0.92, yAt(k));
+        ctx.stroke();
+      }
+
+      // 面の両わきと、先頭・うしろの端
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.9;
+      ctx.lineWidth = 3 * dpr;
+      for (const side of [-1, 1]) {
+        ctx.beginPath();
+        ctx.moveTo(floor.x + side * wAt(from), yAt(from));
+        ctx.lineTo(floor.x + side * wAt(to), yAt(to));
+        ctx.stroke();
+      }
+      for (const k of [dash.head, dash.tail]) {
+        if (k < 0 || k > END) continue;
+        ctx.strokeStyle = '#ffffff';
+        ctx.globalAlpha = 0.95;
+        ctx.lineWidth = 5 * dpr;
+        ctx.beginPath();
+        ctx.moveTo(floor.x - wAt(k), yAt(k));
+        ctx.lineTo(floor.x + wAt(k), yAt(k));
+        ctx.stroke();
+      }
+    }
+
     const label = (text: string, y: number, size: number, fill: string) => {
       ctx.globalCompositeOperation = 'source-over';
       ctx.globalAlpha = 1;
@@ -652,28 +718,17 @@ export class StageRenderer {
       ctx.fillStyle = fill;
       ctx.fillText(text, floor.x, y);
     };
-    const size = Math.max(14, this.unit * 0.42);
-
     if (!dash.active) {
-      // 予告：床の線へ棒が下りてくる
-      const k = Math.max(0, Math.min(1, dash.progress));
-      line(floor.y, half, 10 * dpr, 0.12 + 0.2 * k, color);
-      line(floor.y, half, 3 * dpr, 0.35 + 0.65 * k, color);
-      const y = o.y + (floor.y - o.y) * k;
-      const w = half * (0.25 + 0.75 * k);
-      line(y, w, 14 * dpr, 0.3, color);
-      line(y, w, 5 * dpr, 0.95, '#ffffff');
-      label('DASH', y - size * 0.8, size, color);
+      // 予告：面の先頭に文字を添える
+      const size = Math.max(14, this.unit * 0.42);
+      label('もも上げ', yAt(Math.max(0, Math.min(1, dash.head))) - size * 0.8, size, color);
     } else {
-      // 区間中：線の長さが残り時間。1歩ごとに太く光る
-      const hit = Math.max(0, 1 - dash.sinceStep / 0.18);
-      line(floor.y, half, 12 * dpr, 0.15, color);
-      line(floor.y, half * dash.remaining, (16 + 14 * hit) * dpr, 0.35 + 0.3 * hit, color);
-      line(floor.y, half * dash.remaining, (5 + 4 * hit) * dpr, 1, hit > 0 ? '#ffffff' : color);
+      // 区間中：歩数を大きく出す。文字は小さく弾ませる
       const done = dash.steps >= dash.goal;
       const big = Math.min(this.canvas.width, this.canvas.height) * 0.13 * (1 + 0.25 * hit);
       const y = this.canvas.height * 0.24;
-      label('DASH! 足踏み', y - big * 0.85, big * 0.38, color);
+      const bounce = Math.sin(timeSec * 12) * big * 0.02;
+      label('もも上げ！', y - big * 0.85 + bounce, big * 0.4, color);
       label(`${dash.steps}`, y, big, done ? PERFECT_COLOR : '#ffffff');
       label(done ? 'OK!' : `目標 ${dash.goal}`, y + big * 0.75, big * 0.32, done ? PERFECT_COLOR : '#ffffffcc');
     }

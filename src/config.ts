@@ -281,7 +281,7 @@ export function loadConfig(search: string): AppConfig {
     },
     dash: {
       stepRise: 0.04,
-      stepsPerSec: 3,
+      stepsPerSec: 2.5,
       stepPoints: 30,
       feverGain: 0.25,
     },

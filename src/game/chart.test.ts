@@ -268,10 +268,11 @@ describe('generateChart', () => {
     expect(inRun.length).toBeGreaterThan(0);
   });
 
-  it('ジャンプなしの設定では、跳ぶノーツを出さない', () => {
+  it('深夜モード（ジャンプなし）では、跳ぶノーツも、もも上げの区間も出さない', () => {
     for (const d of ['easy', 'normal', 'hard'] as const) {
       const chart = generateChart(song(120, 60), { ...opts(d), jump: false });
       expect(chart.notes.some((n) => n.target === 9), d).toBe(false);
+      expect(chart.dashes, d).toEqual([]);
       expect(validateChart(chart, DEFAULT_SAFETY), d).toEqual([]);
       const moves = new Set(chart.notes.map((n) => TARGET_TABLE[n.target]!.move));
       expect([...moves].sort(), d).toEqual(['raise', 'reach', 'squat', 'step']);
