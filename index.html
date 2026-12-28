@@ -29,38 +29,59 @@
     <div id="hud" class="hud" hidden>
       <div class="hud-bar"><div id="hudProgress"></div></div>
       <div id="hudScore" class="hud-score">0</div>
+      <div id="hudFever" class="hud-fever"><div id="hudFeverBar"></div><span>FEVER</span></div>
       <div id="hudCombo" class="hud-combo"></div>
     </div>
     <button id="cornerButton" class="corner" type="button" hidden>⚙</button>
 
     <div id="result" class="result" hidden>
-      <div id="resultRank" class="result-rank"></div>
-      <div id="resultScore" class="result-score"></div>
+      <div class="result-head">
+        <div id="resultRank" class="result-rank"></div>
+        <div>
+          <div id="resultScore" class="result-score"></div>
+          <div id="resultNew" class="result-new" hidden>ベスト更新！</div>
+        </div>
+      </div>
       <table>
+        <tr><th>ベスト</th><td id="resultBest"></td></tr>
         <tr><th>ヒット率</th><td id="resultRate"></td></tr>
         <tr><th>最大コンボ</th><td id="resultCombo"></td></tr>
         <tr><th>PERFECT / GOOD / MISS</th><td id="resultCounts"></td></tr>
+        <tr><th>動いた距離（目安）</th><td id="resultMove"></td></tr>
       </table>
       <p id="resultHint" class="result-hint" hidden></p>
       <p class="result-retry">両手を上げてもう一度</p>
+      <p class="result-hint">手を横にかざすと曲を、左斜め上で難しさを変えられます</p>
     </div>
 
     <div id="start" class="overlay">
       <h1>Pose Rhythm Fitness</h1>
       <p class="lead first-only">スマホを立てかけて、2m以上離れて全身を映してください。</p>
       <p class="note first-only">カメラ映像は端末の中だけで処理され、外部には送信されません。</p>
+      <div id="records" class="records" hidden>
+        <div class="records-row">
+          <span>連続<b id="recStreak"></b></span>
+          <span>今日<b id="recToday"></b></span>
+          <span>合計<b id="recTotal"></b></span>
+        </div>
+        <details>
+          <summary>これまでの記録</summary>
+          <table id="recHistory"></table>
+        </details>
+      </div>
       <div class="settings">
         <label class="wide">
           曲
-          <select id="optSong">
-            <option value="beat">内蔵ビート</option>
-            <option value="file">端末の曲ファイル</option>
-          </select>
+          <select id="optSong"></select>
         </label>
         <label id="optFileRow" class="wide" hidden>
-          <input id="optFile" type="file" accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" />
-          <small>曲は端末の中だけで解析します。外部には送信しません。譜面は曲のリズムから自動で作ります。</small>
+          <input id="optFile" type="file" multiple accept="audio/*,.mp3,.m4a,.aac,.wav,.ogg,.flac" />
+          <small id="optFileNote">選んだ曲は端末の中に保存され、次回からは選ぶだけで遊べます。外部には送信しません。譜面は曲のリズムから自動で作ります。</small>
         </label>
+        <div id="optSongInfo" class="wide song-info">
+          <span id="optSongBest"></span>
+          <button id="optSongDelete" class="plain" type="button" hidden>この曲を削除</button>
+        </div>
         <label>
           難しさ
           <select id="optDifficulty"></select>

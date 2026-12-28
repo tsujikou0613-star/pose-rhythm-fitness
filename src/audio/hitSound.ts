@@ -16,6 +16,10 @@ export interface HitSoundEvent {
   combo: number;
   /** MISS で切れたコンボ数（切れていなければ 0） */
   brokenCombo: number;
+  /** フィーバー中に取ったか */
+  fever?: boolean;
+  /** この判定でフィーバーに入ったか */
+  feverStart?: boolean;
 }
 
 /** コンボが続くと音程が上がっていく（ド・レ・ミ・ソ・ラの5音。どの曲にも濁りにくい） */
@@ -89,6 +93,15 @@ export class HitSound {
     this.out.gain.value = volume;
   }
 
+  /** ボタンを押した音（手をかざす操作の手ごたえ） */
+  tick(): void {
+    if (this.volume <= 0) return;
+    const t = this.ctx.currentTime;
+    this.burst(t, 'highpass', 4000, 0.03, 0.4);
+    this.bell(t, 1046.5, 0.14, 0.4, true);
+    this.bell(t + 0.06, 1568, 0.2, 0.35, true);
+  }
+
   play(ev: HitSoundEvent): void {
     if (this.volume <= 0) return;
     const t = this.ctx.currentTime;
@@ -120,7 +133,10 @@ export class HitSound {
       this.bell(t + 0.06, freq * 1.5, 0.26, 0.3, true);
       this.bell(t + 0.12, freq * 2, 0.36, 0.3, true);
     }
-    if (isMilestone(ev.combo)) this.fanfare(t + 0.08);
+    // フィーバー中は、さらに高いきらめきを足す
+    if (ev.fever) this.bell(t + 0.03, freq * 3, 0.2, 0.18, true);
+    if (ev.feverStart) this.feverStart(t + 0.05);
+    else if (isMilestone(ev.combo)) this.fanfare(t + 0.08);
   }
 
   /** 音程のある鐘の音。基音に倍音を重ね、わずかにずらした音を足して厚みを出す */
@@ -185,6 +201,15 @@ export class HitSound {
       this.bell(t0 + i * 0.07, f, i === 3 ? 0.7 : 0.3, 0.42, true);
     });
     this.sweep(t0, 2000, 9000, 0.4, 0.16);
+  }
+
+  /** フィーバーに入った音：駆け上がるノイズと、明るい和音 */
+  private feverStart(t0: number): void {
+    this.sweep(t0, 300, 8000, 0.5, 0.3);
+    this.thump(t0 + 0.42, 180, 45, 0.3, 0.9);
+    [1046.5, 1318.5, 1568, 2093, 2637].forEach((f, i) => {
+      this.bell(t0 + 0.42 + i * 0.015, f, 0.9, 0.3, true);
+    });
   }
 
   /** 長いコンボが切れた音：低く下がる */

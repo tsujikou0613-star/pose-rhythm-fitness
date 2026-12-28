@@ -1,7 +1,8 @@
 import './style.css';
 import { TrackPlayer } from './audio/player';
 import { HitSound, isMilestone } from './audio/hitSound';
-import { BeatTrackSource, FileTrackSource } from './audio/sources';
+import { SongLibrary, type SongInfo } from './audio/songLibrary';
+import { BeatTrackSource, StoredTrackSource } from './audio/sources';
 import type { Track, TrackSource } from './audio/track';
 import { countCameraFrames, startCamera, stopCamera } from './camera';
 import {
@@ -14,14 +15,27 @@ import {
 } from './config';
 import { BENCH_CASES, Benchmark, getGpuName, type BenchCase } from './debug/benchmark';
 import { DebugOverlay } from './debug/debugOverlay';
-import { noteOrigin } from './game/body';
+import { layoutMenu, noteOrigin, type MenuSpot } from './game/body';
 import { Calibrator, type Calibration } from './game/calibration';
 import { DIFFICULTIES, GeneratedChartSource, type Chart, type DifficultyId } from './game/chart';
+import { DwellButtons } from './game/dwell';
 import { HandsUpDetector } from './game/gesture';
+import { MovementMeter, estimateBodyHeight } from './game/movement';
+import {
+  addPlay,
+  bestKey,
+  dayKey,
+  formatDistance,
+  formatDuration,
+  parseBook,
+  streakDays,
+  totals,
+  type Best,
+} from './game/records';
 import type { ScoreSummary } from './game/score';
 import { PlaySession } from './game/session';
 import { makePose, poseForNotes } from './game/testPose';
-import { LM } from './pose/landmarks';
+import { LM, TRACKED_POINTS } from './pose/landmarks';
 import type { PoseFrame } from './pose/landmarks';
 import { PoseTracker } from './pose/poseTracker';
 import { StageRenderer } from './render/stageRenderer';
@@ -116,26 +130,128 @@ const showOffset = () => {
 optOffset.addEventListener('input', showOffset);
 showOffset();
 
-// 曲：内蔵ビートか、端末の曲ファイル。ファイルは端末の中だけで読み込む
+// ---- 記録（ベスト・履歴・運動量）。端末の中だけに保存する ----
+const RECORDS_KEY = 'prf.records';
+let book = parseBook(readText(RECORDS_KEY));
+
+/** 開始画面の記録欄を、いまの記録で描き直す */
+function renderRecords(): void {
+  const all = totals(book);
+  el('records').hidden = all.plays === 0;
+  if (all.plays === 0) return;
+  const today = book.days[dayKey(Date.now())];
+  el('recStreak').textContent = `${streakDays(book, Date.now())}日`;
+  el('recToday').textContent = today ? `${formatDuration(today.sec)}・${formatDistance(today.moveM)}` : 'まだ';
+  el('recTotal').textContent = `${all.plays}回・${formatDistance(all.moveM)}`;
+  const rows = book.plays
+    .slice(-12)
+    .reverse()
+    .map((p) => {
+      const d = new Date(p.at);
+      const when = `${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+      const label = DIFFICULTIES[p.difficulty as DifficultyId]?.label ?? p.difficulty;
+      const tr = document.createElement('tr');
+      for (const text of [when, `${p.title}（${label}）`, `${p.score.toLocaleString()} ${p.completed ? p.rank : '中断'}`]) {
+        const td = document.createElement('td');
+        td.textContent = text;
+        tr.append(td);
+      }
+      return tr;
+    });
+  el('recHistory').replaceChildren(...rows);
+}
+renderRecords();
+
+// ---- 曲：内蔵ビートか、端末に保存した曲（曲ライブラリ）。曲は端末の中だけで扱う ----
 const optSong = el<HTMLSelectElement>('optSong');
 const optFile = el<HTMLInputElement>('optFile');
-const showSongRows = () => {
-  const useFile = optSong.value === 'file';
-  el('optFileRow').hidden = !useFile;
-  el('optBpmRow').hidden = useFile;
+const optSongDelete = el<HTMLButtonElement>('optSongDelete');
+const SONG_KEY = 'prf.song';
+const library = new SongLibrary();
+let songs: SongInfo[] = [];
+const songValue = (s: SongInfo) => `song:${s.id}`;
+const selectedSong = () => songs.find((s) => songValue(s) === optSong.value);
+/** 設定欄で選ばれている曲を見分けるキー（記録にも使う） */
+const selectedSongKey = () => {
+  const song = selectedSong();
+  return song ? `song/${song.id}` : `beat/${Number(optBpm.value)}`;
 };
-optSong.addEventListener('change', showSongRows);
-showSongRows();
+
+const showSongRows = () => {
+  el('optFileRow').hidden = optSong.value !== 'add';
+  el('optBpmRow').hidden = optSong.value !== 'beat';
+  optSongDelete.hidden = !selectedSong();
+  const best = book.best[bestKey(selectedSongKey(), optDifficulty.value, optJump.value !== 'off')];
+  el('optSongBest').textContent = best ? `ベスト ${best.score.toLocaleString()}（${best.rank}）` : '';
+};
+for (const o of [optSong, optDifficulty, optJump, optBpm]) o.addEventListener('change', showSongRows);
+
+/** 曲の選択肢を作り直し、select の曲を選ぶ（なければ内蔵ビート） */
+function rebuildSongOptions(select: string): void {
+  optSong.replaceChildren(
+    new Option('内蔵ビート', 'beat'),
+    ...songs.map((s) => new Option(`♪ ${s.title}`, songValue(s))),
+    new Option('＋ 曲を追加…', 'add'),
+  );
+  optSong.value = [...optSong.options].some((o) => o.value === select) ? select : 'beat';
+  showSongRows();
+}
+rebuildSongOptions('beat');
+const libraryReady = library.list().then((list) => {
+  songs = list;
+  rebuildSongOptions(readText(SONG_KEY) ?? 'beat');
+});
+
+optFile.addEventListener('change', () => {
+  const files = [...(optFile.files ?? [])];
+  if (files.length === 0) return;
+  void (async () => {
+    try {
+      let last: SongInfo | null = null;
+      for (const f of files) last = await library.add(f);
+      songs = await library.list();
+      optFile.value = '';
+      rebuildSongOptions(last ? songValue(last) : 'beat');
+      if (!library.persistent) {
+        el('optFileNote').textContent =
+          'この端末では曲を保存できないため、アプリを閉じると曲は消えます。外部には送信しません。';
+      }
+    } catch (err) {
+      console.error(err);
+      startError.textContent = '曲を追加できませんでした';
+      startError.hidden = false;
+    }
+  })();
+});
+
+optSongDelete.addEventListener('click', () => {
+  const song = selectedSong();
+  if (!song || !confirm(`「${song.title}」を端末から削除しますか？\n（スコアの記録は残ります）`)) return;
+  void (async () => {
+    await library.remove(song.id).catch((err) => console.error(err));
+    songs = await library.list();
+    rebuildSongOptions('beat');
+  })();
+});
 
 /** 設定欄で選ばれている音源と、それを見分けるキー */
 function selectedSource(): { key: string; source: TrackSource } {
-  const file = optSong.value === 'file' ? optFile.files?.[0] : undefined;
-  if (file) return { key: `file/${file.name}/${file.size}/${file.lastModified}`, source: new FileTrackSource(file) };
+  const song = selectedSong();
+  if (song) {
+    const source = new StoredTrackSource(song.title, () => library.data(song.id), song.analysis, (analysis) => {
+      song.analysis = analysis;
+      void library.saveAnalysis(song.id, analysis);
+    });
+    return { key: selectedSongKey(), source };
+  }
   return { key: `beat/${cfg.bpm}`, source: new BeatTrackSource(cfg.bpm) };
 }
 
 /** 設定欄の値を cfg に反映して保存する */
 function applyPlaySettings(): void {
+  // 「曲を追加」を選んだまま閉じたら、内蔵ビートに戻す
+  if (optSong.value === 'add') rebuildSongOptions('beat');
+  writeText(SONG_KEY, optSong.value);
   cfg.chart.difficulty = optDifficulty.value as DifficultyId;
   cfg.bpm = Number(optBpm.value);
   cfg.chart.jump = optJump.value !== 'off';
@@ -205,6 +321,7 @@ async function start(): Promise<void> {
     player = new TrackPlayer(new Ctx());
   }
   resumeAudio();
+  await libraryReady.catch(() => {});
   applyPlaySettings();
   cfg.debug = optDebug.checked;
   cfg.benchmark = optBench.checked;
@@ -328,14 +445,23 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
   const hudScore = el('hudScore');
   const hudCombo = el('hudCombo');
   const hudProgress = el('hudProgress');
+  const hudFeverBar = el('hudFeverBar');
   const resultEl = el('result');
   const corner = el<HTMLButtonElement>('cornerButton');
   let shownScore = -1;
   let shownCombo = -1;
-  /** コンボの区切りの演出（出ていなければ null） */
-  let comboBurst: { combo: number; at: number } | null = null;
+  let shownFever = -1;
+  /** コンボの区切りやフィーバー開始の演出（出ていなければ null） */
+  let burst: { text: string; at: number } | null = null;
 
-  const showResult = (r: ScoreSummary) => {
+  const showResult = (r: ScoreSummary, extra: { moveM: number; isBest: boolean; previous: Best | null }) => {
+    el('resultNew').hidden = !extra.isBest;
+    el('resultBest').textContent = extra.previous
+      ? `${extra.previous.score.toLocaleString()}（${extra.previous.rank}）`
+      : extra.isBest
+        ? 'はじめての記録'
+        : '—';
+    el('resultMove').textContent = formatDistance(extra.moveM);
     el('resultRank').textContent = r.rank;
     el('resultScore').textContent = r.score.toLocaleString();
     el('resultRate').textContent = `${Math.round(r.hitRate * 100)}%`;
@@ -357,11 +483,23 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
   type Scene =
     | { name: 'calibrating' }
     | { name: 'standby'; calib: Calibration; lostSince: number }
-    | { name: 'playing'; calib: Calibration; session: PlaySession; track: Track; chart: Chart; beatIndex: number; lostSince: number }
+    | {
+        name: 'playing';
+        calib: Calibration;
+        session: PlaySession;
+        track: Track;
+        chart: Chart;
+        /** 曲を見分けるキー（記録用） */
+        songKey: string;
+        meter: MovementMeter;
+        beatIndex: number;
+        lostSince: number;
+      }
     | { name: 'result'; calib: Calibration; since: number };
   let scene: Scene = { name: 'calibrating' };
   const calibrator = new Calibrator(cfg);
   const handsUp = new HandsUpDetector(cfg);
+  const dwell = new DwellButtons({ ...cfg.menu, minVisibility: cfg.calibration.minVisibility });
   /** 両手を上げてから曲が始まるまでの秒数（カウントダウン） */
   const PRE_ROLL_SEC = 3;
   let settingsOpen = false;
@@ -376,18 +514,54 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
       session: new PlaySession(chart, calib.targets, calib.aspect, cfg, noteOrigin(calib.body)),
       track,
       chart,
+      songKey: loadedKey,
+      meter: new MovementMeter(
+        estimateBodyHeight((calib.body.leftShoulder.y + calib.body.rightShoulder.y) / 2, calib.body.ankleY),
+        calib.aspect,
+        cfg.judge.minVisibility,
+      ),
       beatIndex: 0,
       lostSince: -1,
     };
-    shownScore = shownCombo = -1;
-    comboBurst = null;
+    shownScore = shownCombo = shownFever = -1;
+    burst = null;
   };
 
-  const endPlay = (sc: Extract<Scene, { name: 'playing' }>, now: number) => {
+  /** プレイを終えて記録し、リザルトを出す。completed は曲の最後までプレイしたか */
+  const endPlay = (sc: Extract<Scene, { name: 'playing' }>, now: number, completed: boolean) => {
+    const playSec = Math.max(0, Math.min(player.songTime(now), sc.track.analysis.duration));
     player.fadeOut(1.2);
-    showResult(sc.session.summary());
+    const summary = sc.session.summary();
+    const moveM = sc.meter.total * cfg.bodyHeightM;
+    let previous = book.best[bestKey(sc.songKey, cfg.chart.difficulty, cfg.chart.jump)] ?? null;
+    let isBest = false;
+    // すぐやめた回は記録しない
+    if (playSec >= 10) {
+      const r = addPlay(book, {
+        at: Date.now(),
+        songKey: sc.songKey,
+        title: sc.track.title,
+        difficulty: cfg.chart.difficulty,
+        jump: cfg.chart.jump,
+        score: summary.score,
+        rank: summary.rank,
+        hitRate: summary.hitRate,
+        maxCombo: summary.maxCombo,
+        playSec,
+        moveM,
+        completed,
+      });
+      book = r.book;
+      previous = r.previous;
+      isBest = r.isBest;
+      writeText(RECORDS_KEY, JSON.stringify(book));
+      renderRecords();
+      showSongRows();
+    }
+    showResult(summary, { moveM, isBest, previous });
     scene = { name: 'result', calib: sc.calib, since: now };
     handsUp.reset();
+    dwell.reset();
   };
 
   /** 両手を上げるジェスチャーを調べ、進み具合を手首のまわりに描く。成立したら true */
@@ -407,17 +581,18 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
   corner.addEventListener('click', () => {
     resumeAudio();
     if (scene.name === 'playing') {
-      endPlay(scene, performance.now());
+      endPlay(scene, performance.now(), false);
       return;
     }
+    renderRecords();
     settingsOpen = true;
     startOverlay.classList.add('settings-mode');
     startButton.disabled = false;
     startButton.textContent = '決定';
     startOverlay.hidden = false;
   });
-  onSettingsDone = () => {
-    resumeAudio();
+  /** 設定欄の値を反映し、曲が変わっていれば読み込み直す */
+  const applySelection = () => {
     applyPlaySettings();
     const next = selectedSource();
     if (next.key !== loadedKey) {
@@ -426,9 +601,46 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
     } else {
       makeChart();
     }
+  };
+  onSettingsDone = () => {
+    resumeAudio();
+    applySelection();
     startOverlay.hidden = true;
     settingsOpen = false;
     handsUp.reset();
+    dwell.reset();
+  };
+
+  // ---- 離れたままの操作：手をかざして押すボタン ----
+  /** 選べる曲（内蔵ビートと、ライブラリの曲） */
+  const songChoices = () => ['beat', ...songs.map(songValue)];
+  const menuLabel = (id: MenuSpot['id']): string =>
+    id === 'prev' ? '◀\n前の曲' : id === 'next' ? '▶\n次の曲' : `難しさ\n${DIFFICULTIES[cfg.chart.difficulty].label}`;
+
+  /** ボタンを描き、押されたものがあれば処理する。押されたら true */
+  const updateMenu = (pose: PoseFrame, calib: Calibration, now: number): boolean => {
+    const many = songChoices().length > 1;
+    const spots = layoutMenu(calib.body, calib.aspect, cfg.targets, cfg.menu.radius).filter(
+      (s) => s.id === 'difficulty' || many,
+    );
+    const hands = [LM.LEFT_WRIST, LM.RIGHT_WRIST].map((i) => pose.joints[i] ?? { x: 0, y: 0, v: 0 });
+    const state = dwell.update(spots, hands, calib.aspect, now);
+    for (const s of spots) renderer.drawMenuButton(s.x, s.y, s.radius, menuLabel(s.id), state.progress[s.id] ?? 0);
+    const id = state.pressed as MenuSpot['id'] | null;
+    if (!id) return false;
+    if (id === 'difficulty') {
+      const ids = Object.keys(DIFFICULTIES);
+      optDifficulty.value = ids[(ids.indexOf(optDifficulty.value) + 1) % ids.length]!;
+    } else {
+      const choices = songChoices();
+      const i = Math.max(0, choices.indexOf(optSong.value));
+      optSong.value = choices[(i + (id === 'next' ? 1 : -1) + choices.length) % choices.length]!;
+    }
+    showSongRows();
+    applySelection();
+    hitSound.setVolume(cfg.hitSoundVolume);
+    hitSound.tick();
+    return true;
   };
 
   /** 画面ごとの処理と描画。画面に大きく出す案内を返す */
@@ -445,7 +657,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         return s.message;
       }
       case 'standby': {
-        renderer.drawTargets(scene.calib.targets, 0.7);
+        renderer.drawTargets(scene.calib.targets, 0.35);
         if (!pose) {
           // しばらく見失ったら、立ち位置が変わったとみなして測り直す
           if (scene.lostSince < 0) scene.lostSince = now;
@@ -456,11 +668,16 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
           return '体が映っていません';
         }
         scene.lostSince = -1;
-        if (!track || !chart) return trackMessage;
         if (player.ctx.state !== 'running') return '画面を1回タップしてください\n（音を出せるようにします）';
+        if (updateMenu(pose, scene.calib, now)) return trackMessage;
+        if (!track || !chart) return trackMessage;
         if (checkHandsUp(pose, scene.calib, now)) startPlay(scene.calib);
         const title = track.title.length > 22 ? `${track.title.slice(0, 21)}…` : track.title;
-        return `両手を上げてスタート\n${title}\n${Math.round(track.analysis.bpm)} BPM・${DIFFICULTIES[cfg.chart.difficulty].label}`;
+        const choices = songChoices();
+        const place = choices.length > 1 ? `（${choices.indexOf(optSong.value) + 1}/${choices.length}）` : '';
+        const best = book.best[bestKey(loadedKey, cfg.chart.difficulty, cfg.chart.jump)];
+        const bestLine = best ? `\nベスト ${best.score.toLocaleString()}（${best.rank}）` : '';
+        return `両手を上げてスタート\n♪ ${title}${place}\n${Math.round(track.analysis.bpm)} BPM・${DIFFICULTIES[cfg.chart.difficulty].label}${bestLine}`;
       }
       case 'playing': {
         const { session, calib } = scene;
@@ -470,22 +687,33 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         // 判定は、予測していない姿勢と、その撮影時刻で行う。
         // 画面に出るのが遅れても、体が実際にその位置にあった時刻で判定できる
         const raw = cfg.fakePose ? pose : (tracker?.getPose(now, false) ?? null);
-        if (raw) session.feedPose(raw, player.songTimeAt(raw.timeMs) - cfg.judgeOffsetMs / 1000);
+        if (raw) {
+          session.feedPose(raw, player.songTimeAt(raw.timeMs) - cfg.judgeOffsetMs / 1000);
+          if (songNow >= 0) scene.meter.feed(TRACKED_POINTS.map((tp) => raw.joints[tp.index] ?? { x: 0, y: 0, v: 0 }));
+        }
         session.update(songNow);
         hitSound.setVolume(cfg.hitSoundVolume);
         for (const hit of session.takeHits()) {
           hitSound.play(hit);
-          if (hit.grade !== 'miss' && isMilestone(hit.combo)) comboBurst = { combo: hit.combo, at: songNow };
+          if (hit.feverStart) burst = { text: `FEVER ×${cfg.fever.multiplier}`, at: songNow };
+          else if (hit.grade !== 'miss' && isMilestone(hit.combo)) burst = { text: `${hit.combo} COMBO!`, at: songNow };
         }
 
-        renderer.drawTargets(calib.targets, 0.3);
         const beats = scene.track.analysis.beats;
         while (scene.beatIndex + 1 < beats.length && beats[scene.beatIndex + 1]!.time <= songNow) scene.beatIndex++;
         const beat = beats[scene.beatIndex];
         const nextBeat = beats[scene.beatIndex + 1];
-        if (beat && nextBeat && songNow >= beat.time) {
-          renderer.drawBeatPulse(origin, (songNow - beat.time) / (nextBeat.time - beat.time), beat.indexInBar === 0);
+        const beatPhase = beat && nextBeat && songNow >= beat.time ? (songNow - beat.time) / (nextBeat.time - beat.time) : 1;
+
+        // フィーバー中は背景を光らせる。入りと終わりはなめらかに
+        const feverLeft = session.fever.remaining(songNow);
+        if (feverLeft > 0) {
+          const sec = cfg.fever.durationSec;
+          const strength = Math.min(1, (feverLeft * sec) / 0.6, ((1 - feverLeft) * sec) / 0.25);
+          renderer.drawFever(origin, strength, 1 - beatPhase, songNow);
         }
+        renderer.drawTargets(calib.targets, 0.3);
+        if (beat && beatPhase < 1) renderer.drawBeatPulse(origin, beatPhase, beat.indexInBar === 0);
         renderer.drawSlides(calib.targets, origin, session.visibleSlides(songNow));
         const visible = session.visibleNotes(songNow);
         renderer.drawNotes(calib.targets, origin, visible);
@@ -494,7 +722,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
           calib.targets,
           session.effects.map((e) => ({ target: e.target, grade: e.grade, age: songNow - e.at, id: e.id })),
         );
-        if (comboBurst) renderer.drawComboBurst(origin, comboBurst.combo, songNow - comboBurst.at);
+        if (burst) renderer.drawBurst(origin, burst.text, songNow - burst.at);
         if (songNow < 0) renderer.drawCenterText(String(Math.ceil(-songNow)), 0.9);
 
         if (session.score.score !== shownScore) {
@@ -509,12 +737,19 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
           void hudCombo.offsetWidth;
           if (shownCombo >= 3) hudCombo.classList.add('pop');
         }
+        // フィーバーのゲージ。フィーバー中は残り時間を表す
+        const feverShow = Math.round((feverLeft > 0 ? feverLeft : session.fever.gauge) * 200) * (feverLeft > 0 ? -1 : 1);
+        if (feverShow !== shownFever) {
+          shownFever = feverShow;
+          hudFeverBar.style.width = `${Math.abs(feverShow) / 2}%`;
+          hud.classList.toggle('fever', feverLeft > 0);
+        }
         const lastNote = scene.chart.notes.at(-1)?.time ?? 0;
         const endAt = Math.min(scene.track.analysis.duration, lastNote + 2.5);
         hudProgress.style.width = `${Math.max(0, Math.min(1, songNow / endAt)) * 100}%`;
 
         if (songNow >= endAt) {
-          endPlay(scene, now);
+          endPlay(scene, now, true);
           return '';
         }
         // 全身が外れたら知らせる（プレイは止めない）
@@ -525,11 +760,16 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         return !inFrame && now - scene.lostSince > 1200 ? '全身が映る位置に戻ってください' : '';
       }
       case 'result': {
-        renderer.drawTargets(scene.calib.targets, 0.25);
-        // 終わった直後の姿勢で誤って始まらないよう、少し待ってから受け付ける
-        if (pose && now - scene.since > 1500 && track && chart && checkHandsUp(pose, scene.calib, now)) {
-          startPlay(scene.calib);
+        renderer.drawTargets(scene.calib.targets, 0.2);
+        // 終わった直後の姿勢で誤って反応しないよう、少し待ってから受け付ける
+        if (!pose || now - scene.since < 1500) return '';
+        if (updateMenu(pose, scene.calib, now)) {
+          // 曲や難しさを変えたら、リザルトを閉じて待機に戻る
+          resultEl.hidden = true;
+          scene = { name: 'standby', calib: scene.calib, lostSince: -1 };
+          return trackMessage;
         }
+        if (track && chart && checkHandsUp(pose, scene.calib, now)) startPlay(scene.calib);
         return '';
       }
     }
@@ -541,7 +781,19 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
       const t = player.songTimeAt(now) - cfg.judgeOffsetMs / 1000;
       return { joints: poseForNotes(scene.chart.notes, scene.calib.targets, t, 0.12, (i) => i % 7 === 6, noteOrigin(scene.calib.body)), timeMs: now };
     }
-    return fakePose(now);
+    const frame = fakePose(now);
+    // 手をかざす操作の確認用：9秒周期のはじめに、左手を「難しさ」、続けて右手を「次の曲」へかざす
+    if (cfg.fakeMenu && (scene.name === 'standby' || scene.name === 'result')) {
+      const t = now % 9000;
+      const spots = layoutMenu(scene.calib.body, scene.calib.aspect, cfg.targets, cfg.menu.radius);
+      const put = (id: MenuSpot['id'], wrist: number) => {
+        const s = spots.find((x) => x.id === id)!;
+        frame.joints[wrist] = { x: s.x, y: s.y, v: 0.9 };
+      };
+      if (t > 500 && t < 1800) put('difficulty', LM.LEFT_WRIST);
+      else if (t > 2200 && t < 3500) put('next', LM.RIGHT_WRIST);
+    }
+    return frame;
   };
 
   const frame = (now: number) => {

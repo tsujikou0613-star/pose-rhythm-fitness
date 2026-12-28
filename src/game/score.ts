@@ -39,8 +39,8 @@ export class ScoreKeeper {
     private readonly cfg: ScoreConfig,
   ) {}
 
-  /** 判定結果を1つ反映し、そのノーツで入った点数を返す */
-  apply(ev: JudgeEvent): number {
+  /** 判定結果を1つ反映し、そのノーツで入った点数を返す。multiplier はフィーバーなどの倍率 */
+  apply(ev: JudgeEvent, multiplier = 1): number {
     this.counts[ev.grade]++;
     if (ev.grade === 'miss') {
       this.combo = 0;
@@ -51,7 +51,7 @@ export class ScoreKeeper {
     this.errorSum += ev.errorSec;
     const base = ev.grade === 'perfect' ? this.cfg.perfectPoints : this.cfg.goodPoints;
     const t = Math.min(1, (this.combo - 1) / this.cfg.comboForMaxBonus);
-    const points = Math.round(base * (1 + (this.cfg.maxComboBonus - 1) * t));
+    const points = Math.round(base * (1 + (this.cfg.maxComboBonus - 1) * t) * multiplier);
     this.score += points;
     return points;
   }

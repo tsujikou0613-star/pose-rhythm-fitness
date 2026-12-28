@@ -2,6 +2,7 @@
 // 一部は URL パラメータで上書きできる（README の「デバッグ」参照）。
 
 import type { DifficultyId, SafetyRules } from './game/chart';
+import type { FeverConfig } from './game/fever';
 import type { JudgeConfig } from './game/judge';
 import type { ScoreConfig } from './game/score';
 
@@ -40,6 +41,8 @@ export interface AppConfig {
   benchmarkNow: boolean;
   /** カメラを使わず、合成した姿勢で動かす（カメラのない環境での動作確認用） */
   fakePose: boolean;
+  /** 合成した姿勢で、手をかざす操作も試す（?fake=menu） */
+  fakeMenu: boolean;
   camera: {
     /** カメラに要求する解像度（横長基準）。縦持ちでは端末側で縦横が入れ替わる */
     width: number;
@@ -129,6 +132,17 @@ export interface AppConfig {
   };
   judge: JudgeConfig;
   score: ScoreConfig;
+  fever: FeverConfig;
+  /** 手をかざして押すボタン（離れたままの操作） */
+  menu: {
+    holdMs: number;
+    repeatMs: number;
+    graceMs: number;
+    /** ボタンの半径（手の判定円×この値） */
+    radius: number;
+  };
+  /** 運動量をメートルに直すときに使う身長（m）。目安 */
+  bodyHeightM: number;
   /** ノーツが中心からターゲットまで移動する時間（秒）。小さいほど速い */
   noteApproachSec: number;
   /** ノーツを取ったときの効果音の音量（0〜1）。0 で鳴らさない */
@@ -186,7 +200,8 @@ export function loadConfig(search: string): AppConfig {
     debug: debugRaw !== null && debugRaw !== '0',
     benchmark: p.get('bench') === '1' || p.get('bench') === 'now',
     benchmarkNow: p.get('bench') === 'now',
-    fakePose: p.get('fake') === '1',
+    fakePose: p.get('fake') === '1' || p.get('fake') === 'menu',
+    fakeMenu: p.get('fake') === 'menu',
     camera: {
       width: num(p, 'w', 640),
       height: num(p, 'h', 480),
@@ -253,6 +268,20 @@ export function loadConfig(search: string): AppConfig {
       comboForMaxBonus: 40,
       maxComboBonus: 2,
     },
+    fever: {
+      hitsToFill: 20,
+      goodGain: 0.5,
+      missLoss: 1,
+      durationSec: 8,
+      multiplier: 2,
+    },
+    menu: {
+      holdMs: 900,
+      repeatMs: 1300,
+      graceMs: 200,
+      radius: 1.2,
+    },
+    bodyHeightM: 1.65,
     noteApproachSec: 1.3,
     hitSoundVolume: 0.45,
     chart: {

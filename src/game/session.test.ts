@@ -4,6 +4,7 @@ import { loadConfig } from '../config';
 import { LM, type PoseFrame } from '../pose/landmarks';
 import { layoutTargets, measureBody, noteOrigin } from './body';
 import { DIFFICULTIES, flattenNotes, generateChart, type Chart } from './chart';
+import { ScoreKeeper } from './score';
 import { PlaySession } from './session';
 import { makePose, poseForNotes } from './testPose';
 
@@ -62,6 +63,23 @@ describe('PlaySession（譜面・判定・スコアの通し）', () => {
     expect(hits.map((h) => h.combo)).toEqual(hits.map((_, i) => i + 1));
     expect(new Set(hits.map((h) => h.kind))).toEqual(new Set(['hand', 'foot', 'jump', 'slide']));
     expect(s.takeHits()).toHaveLength(0);
+  });
+
+  it('取り続けるとフィーバーに入り、そのあいだは点数が倍になる', () => {
+    const chart = chartOf('normal');
+    const s = play(chart, 30, 0.05);
+    const hits = s.takeHits();
+    const starts = hits.flatMap((h, i) => (h.feverStart ? [i] : []));
+    expect(starts[0]).toBe(cfg.fever.hitsToFill - 1);
+    expect(s.fever.count).toBe(starts.length);
+    // 満タンにした1つは倍にならず、その次から倍になる
+    expect(hits[starts[0]!]!.fever).toBe(false);
+    expect(hits[starts[0]! + 1]!.fever).toBe(true);
+    // 倍なしで数えた点数より高い
+    const plain = new ScoreKeeper(hits.length, cfg.score);
+    for (const h of hits) plain.apply({ noteIndex: 0, note: { time: 0, target: 0 }, grade: h.grade, errorSec: 0 });
+    expect(s.score.score).toBeGreaterThan(plain.score);
+    expect(s.summary().rank).toBe('S');
   });
 
   it('MISS でコンボが切れると、切れたコンボ数が伝わる', () => {

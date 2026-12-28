@@ -230,6 +230,34 @@ export function layoutTargets(body: BodyMeasure, aspect: number, cfg: AppConfig[
   return targets;
 }
 
+/** 手をかざして押すボタンの位置 */
+export interface MenuSpot {
+  id: 'prev' | 'next' | 'difficulty';
+  x: number;
+  y: number;
+  radius: number;
+}
+
+/**
+ * 離れたまま操作するためのボタンを配置する。
+ *  - 前の曲：左手を真横へ / 次の曲：右手を真横へ / 難しさ：左手を斜め上へ
+ * 両手を上げる（スタート）動きでは長くとどまらない位置にしている。
+ */
+export function layoutMenu(body: BodyMeasure, aspect: number, cfg: AppConfig['targets'], radiusScale: number): MenuSpot[] {
+  const reach = body.armLength * cfg.handReach;
+  const radius = body.shoulderWidth * cfg.handRadius * radiusScale;
+  const rad = (deg: number) => (deg * Math.PI) / 180;
+  const at = (shoulder: Vec, dir: number, deg: number) => ({
+    x: shoulder.x + (dir * reach * Math.sin(rad(deg))) / aspect,
+    y: shoulder.y - reach * Math.cos(rad(deg)),
+  });
+  return [
+    { id: 'prev', ...at(body.leftShoulder, 1, 92), radius },
+    { id: 'next', ...at(body.rightShoulder, -1, 92), radius },
+    { id: 'difficulty', ...at(body.leftShoulder, 1, 45), radius },
+  ];
+}
+
 /** ターゲットが（判定円を含めて）映像の枠内に収まっているか。収まらない側を返す */
 export function targetsOverflow(
   targets: readonly Target[],

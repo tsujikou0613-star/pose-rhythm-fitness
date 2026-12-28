@@ -2,6 +2,7 @@ import type { AppConfig } from '../config';
 import { LM, TRACKED_POINTS, type PoseFrame } from '../pose/landmarks';
 import { slidePoint, type Target, type Vec } from './body';
 import { flattenNotes, type Chart, type Note } from './chart';
+import { FeverMeter } from './fever';
 import { JumpDetector } from './jump';
 import { Judge, type Grade, type JudgeEvent, type LimbPoint } from './judge';
 import { ScoreKeeper, type ScoreSummary } from './score';
@@ -27,6 +28,10 @@ export interface HitEvent {
   combo: number;
   /** MISS で切れたコンボ数（切れていなければ 0） */
   brokenCombo: number;
+  /** フィーバー中に取ったか */
+  fever: boolean;
+  /** この判定でフィーバーに入ったか */
+  feverStart: boolean;
 }
 
 export interface VisibleNote {
@@ -89,6 +94,7 @@ const JUMP_OFF = { x: -20, y: -10 };
 
 export class PlaySession {
   readonly score: ScoreKeeper;
+  readonly fever: FeverMeter;
   readonly effects: HitEffect[] = [];
   /** まだ取り出されていない判定（効果音を鳴らす側が takeHits で受け取る） */
   private newHits: HitEvent[] = [];
@@ -155,6 +161,7 @@ export class PlaySession {
       this.slideOfTail.set(slide.tail, slide);
     });
     this.judge = new Judge(notes, judgeTargets, aspect, cfg.judge);
+    this.fever = new FeverMeter(cfg.fever);
     this.score = new ScoreKeeper(notes.filter((n) => n.part !== 'mid').length, cfg.score);
   }
 
@@ -210,7 +217,10 @@ export class PlaySession {
         if (!traced) ev = { ...ev, grade: 'miss', errorSec: 0 };
       }
       const before = this.score.combo;
-      this.score.apply(ev);
+      // ゲージを満タンにした1つは倍にせず、その次から倍にする
+      const multiplier = this.fever.multiplier(at);
+      this.score.apply(ev, multiplier);
+      const feverStart = this.fever.onGrade(ev.grade, at);
       this.effects.push({ target: ev.note.target, grade: ev.grade, at, id: this.effectCount++ });
       const target = this.targets[ev.note.target];
       this.newHits.push({
@@ -218,6 +228,8 @@ export class PlaySession {
         kind: target?.move === 'jump' ? 'jump' : part === 'tail' ? 'slide' : target?.kind === 'foot' ? 'foot' : 'hand',
         combo: this.score.combo,
         brokenCombo: ev.grade === 'miss' ? before : 0,
+        fever: multiplier > 1 && ev.grade !== 'miss',
+        feverStart,
       });
     }
   }

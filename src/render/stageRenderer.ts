@@ -607,8 +607,89 @@ export class StageRenderer {
     if (a > 0.01) this.glowRing(o.x, o.y, this.unit * (0.2 + 0.5 * phase), '#ffffff', a);
   }
 
-  /** コンボの区切りの演出。画面の上寄りに「50 COMBO!」と出し、輪を大きく広げる。age は発生からの秒数 */
-  drawComboBurst(origin: { x: number; y: number }, combo: number, age: number): void {
+  /**
+   * フィーバー中の背景。画面のふちを金色に光らせ、体の中心から光の筋を出す。
+   * strength は 0〜1（入りと終わりでなめらかに変える）、pulse は拍の頭で 1、次の拍へ向けて 0
+   */
+  drawFever(origin: { x: number; y: number }, strength: number, pulse: number, timeSec: number): void {
+    if (strength <= 0) return;
+    const { ctx } = this;
+    const W = this.canvas.width;
+    const H = this.canvas.height;
+    const o = toScreen(this.viewport, origin.x, origin.y, this.cfg.render.mirror);
+    ctx.globalCompositeOperation = 'lighter';
+
+    // 光の筋：ゆっくり回る
+    const rays = 14;
+    const len = Math.hypot(W, H);
+    ctx.fillStyle = PERFECT_COLOR;
+    ctx.globalAlpha = strength * (0.035 + 0.035 * pulse);
+    for (let i = 0; i < rays; i++) {
+      const a = (i / rays) * Math.PI * 2 + timeSec * 0.25;
+      const half = 0.07;
+      ctx.beginPath();
+      ctx.moveTo(o.x, o.y);
+      ctx.lineTo(o.x + Math.cos(a - half) * len, o.y + Math.sin(a - half) * len);
+      ctx.lineTo(o.x + Math.cos(a + half) * len, o.y + Math.sin(a + half) * len);
+      ctx.closePath();
+      ctx.fill();
+    }
+
+    // ふちの光：拍に合わせて脈打つ
+    const depth = Math.min(W, H) * (0.16 + 0.08 * pulse);
+    ctx.globalAlpha = strength * (0.25 + 0.3 * pulse);
+    const edge = (x0: number, y0: number, x1: number, y1: number, x: number, y: number, w: number, h: number) => {
+      const g = ctx.createLinearGradient(x0, y0, x1, y1);
+      g.addColorStop(0, 'rgba(255,190,50,0.9)');
+      g.addColorStop(1, 'rgba(255,190,50,0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(x, y, w, h);
+    };
+    edge(0, 0, depth, 0, 0, 0, depth, H);
+    edge(W, 0, W - depth, 0, W - depth, 0, depth, H);
+    edge(0, 0, 0, depth, 0, 0, W, depth);
+    edge(0, H, 0, H - depth, 0, H - depth, W, depth);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.globalAlpha = 1;
+  }
+
+  /**
+   * 手をかざして押すボタン。輪と文字を描き、かざしているあいだは進み具合の輪を重ねる。
+   * 中心は正規化座標、半径は映像の高さに対する割合
+   */
+  drawMenuButton(nx: number, ny: number, radius: number, label: string, progress: number): void {
+    const { ctx, cfg, viewport: vp } = this;
+    const p = toScreen(vp, nx, ny, cfg.render.mirror);
+    const r = radius * vp.h;
+    const color = '#ffffff';
+    ctx.globalAlpha = 0.12 + 0.2 * progress;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    this.glowRing(p.x, p.y, r, color, 0.45);
+    if (progress > 0) {
+      const start = -Math.PI / 2;
+      this.glowRing(p.x, p.y, r * 1.12, PERFECT_COLOR, 1, start, start + Math.PI * 2 * Math.min(1, progress));
+    }
+    const lines = label.split('\n');
+    const size = Math.max(11, r * 0.42);
+    ctx.font = `800 ${size}px system-ui, sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineWidth = size * 0.2;
+    ctx.strokeStyle = '#05060d';
+    ctx.fillStyle = '#ffffff';
+    lines.forEach((line, i) => {
+      const y = p.y + (i - (lines.length - 1) / 2) * size * 1.15;
+      ctx.strokeText(line, p.x, y);
+      ctx.fillText(line, p.x, y);
+    });
+  }
+
+  /** 区切りの演出。画面の上寄りに「50 COMBO!」などの文字を出し、輪を大きく広げる。age は発生からの秒数 */
+  drawBurst(origin: { x: number; y: number }, text: string, age: number): void {
     if (age < 0 || age > 1.2) return;
     const { ctx } = this;
     const k = age / 1.2;
@@ -620,7 +701,6 @@ export class StageRenderer {
 
     const pop = 1 + 0.6 * Math.max(0, 1 - age / 0.15);
     const size = Math.min(this.canvas.width, this.canvas.height) * 0.1 * pop;
-    const text = `${combo} COMBO!`;
     const y = this.canvas.height * 0.24;
     ctx.font = `800 ${size}px system-ui, sans-serif`;
     ctx.textAlign = 'center';

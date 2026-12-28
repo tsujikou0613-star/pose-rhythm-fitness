@@ -314,13 +314,153 @@ body {
   display: none;
 }
 
+.hud-fever {
+  position: absolute;
+  left: 16px;
+  top: calc(14px + env(safe-area-inset-top) + clamp(30px, 8vw, 52px));
+  width: clamp(90px, 26vw, 200px);
+  height: 12px;
+  border-radius: 6px;
+  background: #ffffff24;
+  overflow: hidden;
+}
+
+.hud-fever > div {
+  width: 0;
+  height: 100%;
+  background: linear-gradient(90deg, #ffb300, #ffe066);
+}
+
+.hud-fever span {
+  display: none;
+}
+
+.hud.fever .hud-fever {
+  height: 20px;
+  border-radius: 10px;
+  box-shadow: 0 0 18px #ffb300cc;
+}
+
+.hud.fever .hud-fever span {
+  display: block;
+  position: absolute;
+  inset: 0;
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  text-align: center;
+  color: #05060d;
+}
+
+.hud.fever .hud-score {
+  color: #ffe066;
+  text-shadow:
+    0 0 12px #000,
+    0 0 24px #ffb300;
+}
+
+.records {
+  width: min(100%, 26em);
+  padding: 12px 14px;
+  font-size: 15px;
+  background: #0b0e2299;
+  border: 1px solid #4fd8ff44;
+  border-radius: 14px;
+}
+
+.records[hidden] {
+  display: none;
+}
+
+.records-row {
+  display: flex;
+  justify-content: space-around;
+  gap: 8px;
+}
+
+.records-row span {
+  display: flex;
+  flex-direction: column;
+  font-size: 13px;
+  opacity: 0.9;
+}
+
+.records-row b {
+  font-size: 18px;
+  color: #ffe066;
+}
+
+.records details {
+  margin-top: 8px;
+  text-align: left;
+}
+
+.records summary {
+  padding: 6px 0;
+  opacity: 0.8;
+}
+
+.records table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.records td {
+  padding: 4px 4px 4px 0;
+  border-top: 1px solid #ffffff1a;
+  font-variant-numeric: tabular-nums;
+}
+
+.records td:first-child {
+  opacity: 0.7;
+  white-space: nowrap;
+}
+
+.records td:last-child {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.song-info {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  grid-column: 1 / -1;
+  min-height: 1.4em;
+  font-size: 14px;
+  text-align: left;
+}
+
+.song-info span {
+  color: #ffe066;
+}
+
+.overlay button.plain {
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 14px;
+  font-weight: 400;
+  color: #ff9a9a;
+  background: none;
+  border: 1px solid #ff9a9a88;
+  box-shadow: none;
+}
+
+.overlay button.plain[hidden] {
+  display: none;
+}
+
+/* リザルトは画面の下寄りに出す（腕の高さに出る「手をかざすボタン」を隠さないため） */
 .result {
   position: fixed;
   left: 50%;
-  top: 46%;
-  transform: translate(-50%, -50%);
-  width: min(88vw, 30em);
-  padding: 20px 24px;
+  bottom: calc(2% + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: min(92vw, 30em);
+  padding: 14px 22px;
   text-align: center;
   background: #0b0e22c4;
   border: 1px solid #4fd8ff55;
@@ -329,8 +469,26 @@ body {
   pointer-events: none;
 }
 
+.result-head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 20px;
+}
+
+.result-new {
+  font-size: clamp(14px, 4vw, 20px);
+  font-weight: 800;
+  color: #ffe066;
+  text-shadow: 0 0 12px #ffb300;
+}
+
+.result-new[hidden] {
+  display: none;
+}
+
 .result-rank {
-  font-size: clamp(64px, 20vw, 130px);
+  font-size: clamp(56px, 16vw, 104px);
   font-weight: 800;
   line-height: 1;
   color: #ffe066;
@@ -338,7 +496,7 @@ body {
 }
 
 .result-score {
-  margin: 4px 0 12px;
+  margin: 0;
   font-size: clamp(28px, 8vw, 48px);
   font-weight: 800;
   font-variant-numeric: tabular-nums;
@@ -346,33 +504,34 @@ body {
 
 .result table {
   width: 100%;
+  margin-top: 6px;
   border-collapse: collapse;
-  font-size: clamp(16px, 4.5vw, 24px);
+  font-size: clamp(14px, 3.8vw, 21px);
 }
 
 .result th {
-  padding: 4px 0;
+  padding: 2px 0;
   text-align: left;
   font-weight: 400;
   opacity: 0.75;
 }
 
 .result td {
-  padding: 4px 0;
+  padding: 2px 0;
   text-align: right;
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
 
 .result-hint {
-  margin: 12px 0 0;
+  margin: 8px 0 0;
   font-size: 14px;
   opacity: 0.8;
 }
 
 .result-retry {
-  margin: 16px 0 0;
-  font-size: clamp(20px, 6vw, 32px);
+  margin: 10px 0 0;
+  font-size: clamp(18px, 5vw, 28px);
   font-weight: 800;
   color: #4fd8ff;
 }
