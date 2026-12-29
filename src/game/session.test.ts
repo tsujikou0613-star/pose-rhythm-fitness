@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { renderBeat } from '../audio/beatSynth';
 import { loadConfig } from '../config';
 import { LM, type PoseFrame } from '../pose/landmarks';
-import { layoutTargets, measureBody, noteOrigin } from './body';
+import { layoutTargets, measureBody, noteOrigin, type Vec } from './body';
 import { DIFFICULTIES, flattenNotes, generateChart, type Chart } from './chart';
 import { ScoreKeeper } from './score';
 import { PlaySession } from './session';
@@ -27,7 +27,7 @@ function chartOf(difficulty: 'easy' | 'normal' | 'hard'): Chart {
 }
 
 const playerPose = (chart: Chart, t: number, reach: number, lateSec: number, skip?: (i: number) => boolean) =>
-  poseForNotes(chart.notes, targets, t - lateSec, reach, skip, undefined, chart.dashes);
+  poseForNotes(chart.notes, targets, t - lateSec, reach, skip);
 
 /** fps 回/秒で姿勢を撮影し、delaySec 遅れて届く環境でプレイする */
 function play(chart: Chart, fps: number, delaySec: number, lateSec = 0, skip?: (i: number) => boolean) {
@@ -57,14 +57,12 @@ describe('PlaySession（譜面・判定・スコアの通し）', () => {
     const chart = chartOf('normal');
     const s = play(chart, 30, 0.05);
     const hits = s.takeHits();
-    // ダッシュ区間は、1歩ごとの知らせ（step）と、区間の結果（dash）が届く
-    expect(chart.dashes!.length).toBeGreaterThan(0);
-    expect(hits.filter((h) => h.kind !== 'step')).toHaveLength(flattenNotes(chart.notes).length + chart.dashes!.length);
+    expect(hits).toHaveLength(flattenNotes(chart.notes).length);
     expect(hits.every((h) => h.grade === 'perfect')).toBe(true);
     // コンボは切れずに増えつづけ、ノーツの種類も伝わる
     hits.forEach((h, i) => expect(h.combo).toBeGreaterThanOrEqual(i === 0 ? 1 : hits[i - 1]!.combo));
     expect(hits.at(-1)!.combo).toBe(s.summary().maxCombo);
-    expect(new Set(hits.map((h) => h.kind))).toEqual(new Set(['hand', 'foot', 'jump', 'slide', 'step', 'dash']));
+    expect(new Set(hits.map((h) => h.kind))).toEqual(new Set(['hand', 'foot', 'jump', 'kick', 'slide']));
     expect(s.takeHits()).toHaveLength(0);
   });
 
@@ -80,7 +78,7 @@ describe('PlaySession（譜面・判定・スコアの通し）', () => {
     expect(hits[starts[0]! + 1]!.fever).toBe(true);
     // 倍なしで数えた点数より高い
     const plain = new ScoreKeeper(hits.length, cfg.score);
-    for (const h of hits.filter((x) => x.kind !== 'step')) plain.apply({ noteIndex: 0, note: { time: 0, target: 0 }, grade: h.grade, errorSec: 0 });
+    for (const h of hits) plain.apply({ noteIndex: 0, note: { time: 0, target: 0 }, grade: h.grade, errorSec: 0 });
     expect(s.score.score).toBeGreaterThan(plain.score);
     expect(s.summary().rank).toBe('S');
   });
@@ -99,7 +97,7 @@ describe('PlaySession（譜面・判定・スコアの通し）', () => {
       const r = play(chart, 30, 0.05).summary();
       // スワイプは始点と終点の2つとして数える
       expect(chart.notes.some((n) => n.slideTo !== undefined), d).toBe(true);
-      expect(r.total, d).toBe(flattenNotes(chart.notes).length + chart.dashes!.length);
+      expect(r.total, d).toBe(flattenNotes(chart.notes).length);
       expect(r.perfect, d).toBe(r.total);
       expect(r.rank, d).toBe('S');
     }
@@ -199,90 +197,93 @@ describe('PlaySession（譜面・判定・スコアの通し）', () => {
     expect(s.visibleSlides(10)).toHaveLength(0);
   });
 
-  describe('ダッシュ区間', () => {
-    const chart: Chart = { notes: [], dashes: [{ time: 2, sec: 4 }] };
-    const rise = (targets[9]!.footRadius * cfg.dash.stepRise) / cfg.targets.jumpRise;
-    const goal = Math.round(4 * cfg.dash.stepsPerSec);
-    /** lift は時刻ごとの [左, 右] の足首の浮き。fps 回/秒で撮影する */
-    const run = (lift: (t: number) => [number, number], fps = 30) => {
+  describe('蹴り', () => {
+    const KICK = 10;
+    const band = targets[KICK]!;
+    const chart: Chart = { notes: [{ time: 2, target: KICK }] };
+    /** 時刻ごとの足首の位置（[左, 右]。null なら立ったまま）を与えてプレイする */
+    const run = (ankles: (t: number) => [Vec | null, Vec | null], fps = 30) => {
       const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
-      for (let now = 0; now < 8; now += 1 / fps) {
+      for (let now = 0; now < 4; now += 1 / fps) {
         const joints = makePose();
-        const [l, r] = lift(now);
-        joints[LM.LEFT_ANKLE]!.y -= l;
-        joints[LM.RIGHT_ANKLE]!.y -= r;
+        const [l, r] = ankles(now);
+        if (l) joints[LM.LEFT_ANKLE] = { ...l, v: 0.9 };
+        if (r) joints[LM.RIGHT_ANKLE] = { ...r, v: 0.9 };
         s.feedPose({ joints, timeMs: now * 1000 }, now);
         s.update(now);
       }
       return s;
     };
-    /** 1秒に rate 歩の足踏み（左右交互） */
-    const stepping = (rate: number, height = rise * 1.5) => (t: number): [number, number] => {
-      const phase = t * rate;
-      const up = phase % 1 < 0.5 ? height : 0;
-      return Math.floor(phase) % 2 === 0 ? [up, 0] : [0, up];
-    };
+    const stand = makePose();
+    const floorY = stand[LM.RIGHT_ANKLE]!.y;
+    /** at の前後 hold 秒だけ、足首を (x, 床から leg×height の高さ) へ上げる */
+    const kickAt = (at: number, x: number, height: number, hold = 0.1) => (t: number): Vec | null =>
+      Math.abs(t - at) <= hold ? { x, y: floorY - body.legLength * height } : null;
 
-    it('目標の歩数を踏めば PERFECT。1歩ごとに点が入り、コンボが伸びる', () => {
-      const s = run(stepping(4));
-      const r = s.summary();
-      expect([r.total, r.perfect]).toEqual([1, 1]);
-      const hits = s.takeHits();
-      const steps = hits.filter((h) => h.kind === 'step');
-      expect(steps.length).toBeGreaterThanOrEqual(15);
-      expect(steps.length).toBeLessThanOrEqual(17);
-      expect(hits.at(-1)!.kind).toBe('dash');
-      // 点とコンボが入るのは目標の歩数まで。そのあと区間の結果で 1 つ増える
-      expect(r.maxCombo).toBe(goal + 1);
-      expect(r.score).toBeGreaterThan(goal * cfg.dash.stepPoints);
-      expect(s.allJudged).toBe(true);
+    it('帯は腰の高さにあり、体の正面をまたいで左右に広がる', () => {
+      expect(band.move).toBe('kick');
+      expect(band.y).toBeGreaterThan(body.hipCenter.y - body.legLength * 0.2);
+      expect(band.y).toBeLessThan(body.hipCenter.y + body.legLength * 0.3);
+      expect(band.x).toBeCloseTo(body.hipCenter.x);
+      expect(band.rect!.halfW).toBeGreaterThan(body.legLength * 0.8);
     });
 
-    it('歩数が目標の半分以上なら GOOD、それより少なければ MISS', () => {
-      expect(run(stepping(2)).summary().good).toBe(1);
-      expect(run(stepping(1)).summary().miss).toBe(1);
-      expect(run(() => [0, 0]).summary().miss).toBe(1);
+    it('どちらの足で、正面・右・左のどこへ蹴っても取れる', () => {
+      const side = band.rect!.halfW / ASPECT;
+      for (const x of [band.x, band.x - side * 0.8, band.x + side * 0.8]) {
+        const right = run((t) => [null, kickAt(2, x, 0.9)(t)]);
+        expect(right.summary().perfect, `右足 x=${x}`).toBe(1);
+        const left = run((t) => [kickAt(2, x, 0.9)(t), null]);
+        expect(left.summary().perfect, `左足 x=${x}`).toBe(1);
+      }
+      expect(run((t) => [null, kickAt(2, band.x, 0.9)(t)]).takeHits()[0]!.kind).toBe('kick');
     });
 
-    it('浮き方が足りない足踏みや、片足だけの上げ下げは数えない', () => {
-      expect(run(stepping(4, rise * 0.5)).summary().miss).toBe(1);
-      const oneFoot = run((t) => [stepping(4)(t)[0] + stepping(4)(t)[1], 0]);
-      expect(oneFoot.takeHits().filter((h) => h.kind === 'step').length).toBeLessThanOrEqual(1);
-      expect(oneFoot.summary().miss).toBe(1);
+    it('足を止めておかなくても、通り抜ければ取れる（認識が遅い端末でも）', () => {
+      // 0.07 秒だけ腰の高さにある蹴り。15回/秒だと、帯の中にいる瞬間が写らないことがある
+      for (const fps of [30, 15, 10]) {
+        const s = run((t) => [null, kickAt(2.03, band.x, 0.9, 0.035)(t)], fps);
+        const r = s.summary();
+        expect(r.perfect + r.good, `${fps}`).toBe(1);
+      }
     });
 
-    it('区間の外で踏んでも数えない', () => {
-      const s = run((t) => (t < 1.9 || t > 6.1 ? stepping(4)(t) : [0, 0]));
-      expect(s.takeHits().filter((h) => h.kind === 'step')).toHaveLength(0);
+    it('タイミングは広めに取る：0.15 秒ずれても PERFECT、0.35 秒ずれても GOOD、0.6 秒ずれたら MISS', () => {
+      for (const sign of [-1, 1]) {
+        expect(run((t) => [null, kickAt(2 + sign * 0.15, band.x, 0.9, 0.04)(t)]).summary().perfect).toBe(1);
+        expect(run((t) => [null, kickAt(2 + sign * 0.33, band.x, 0.9, 0.04)(t)]).summary().good).toBe(1);
+        expect(run((t) => [null, kickAt(2 + sign * 0.6, band.x, 0.9, 0.04)(t)]).summary().miss).toBe(1);
+      }
+    });
+
+    it('立ったまま、ひざの高さまでの蹴り、ジャンプでは取れない', () => {
+      expect(run(() => [null, null]).summary().miss).toBe(1);
+      expect(run((t) => [null, kickAt(2, band.x - 0.1, 0.45)(t)]).summary().miss).toBe(1);
+      const jump = (t: number): Vec | null => kickAt(2, stand[LM.RIGHT_ANKLE]!.x, 0.2)(t);
+      expect(run((t) => [jump(t), jump(t)]).summary().miss).toBe(1);
+    });
+
+    it('手を腰の高さに置いていても取れない', () => {
+      const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
+      for (let now = 0; now < 4; now += 1 / 30) {
+        const joints = makePose();
+        joints[LM.RIGHT_WRIST] = { x: band.x, y: band.y, v: 0.9 };
+        s.feedPose({ joints, timeMs: now * 1000 }, now);
+        s.update(now);
+      }
       expect(s.summary().miss).toBe(1);
     });
 
-    it('認識が遅い端末（15回/秒）でも、1秒に3歩の足踏みは数えられる', () => {
-      expect(run(stepping(3), 15).summary().perfect).toBe(1);
-    });
-
-    it('歩数でフィーバーのゲージがたまる', () => {
-      const s = run(stepping(4));
-      expect(s.fever.gauge).toBeCloseTo((goal * cfg.dash.feverGain + 1) / cfg.fever.hitsToFill);
-    });
-
-    it('予告は始まる前から出て、区間中は歩数と残り時間が分かる', () => {
-      const s = new PlaySession(chart, targets, ASPECT, cfg, origin);
-      expect(s.visibleDash(0)).toBeNull();
-      const before = s.visibleDash(1.5)!;
-      expect(before.active).toBe(false);
-      expect(before.head).toBeGreaterThan(0);
-      expect(before.head).toBeLessThan(1);
-      expect(before.tail).toBeLessThan(0);
-      const mid = s.visibleDash(4)!;
-      expect(mid.active).toBe(true);
-      expect(mid.remaining).toBeCloseTo(0.5);
-      expect(mid.head).toBeGreaterThan(1);
-      // 終わりの瞬間に、面のうしろの端が床の線に着く
-      expect(s.visibleDash(6 - 1e-9)!.tail).toBeCloseTo(1, 6);
-      expect(mid.goal).toBe(goal);
-      s.update(10);
-      expect(s.visibleDash(10)).toBeNull();
+    it('蹴りの許容幅が長くても、ほかのノーツの MISS は遅れない', () => {
+      const mixed: Chart = { notes: [{ time: 2, target: KICK }, { time: 2.7, target: 0 }] };
+      const s = new PlaySession(mixed, targets, ASPECT, cfg, origin);
+      s.feedPose({ joints: makePose(), timeMs: 0 }, 0);
+      s.update(2.85); // 2.35 秒までの姿勢は届いているとみなす時刻
+      expect(s.summary().miss).toBe(0); // 蹴りはまだ間に合う
+      s.update(2.95);
+      expect(s.summary().miss).toBe(1);
+      s.update(3.5);
+      expect(s.summary().miss).toBe(2);
     });
   });
 
@@ -344,7 +345,7 @@ describe('PlaySession（譜面・判定・スコアの通し）', () => {
       s.update(now);
     }
     const r = s.summary();
-    expect(r.miss).toBe(flattenNotes(chart.notes).length + chart.dashes!.length);
+    expect(r.miss).toBe(flattenNotes(chart.notes).length);
     expect(r.score).toBe(0);
     expect(s.allJudged).toBe(true);
   });

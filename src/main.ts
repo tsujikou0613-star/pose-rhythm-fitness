@@ -108,7 +108,7 @@ const optOffsetValue = el<HTMLOutputElement>('optOffsetValue');
 const DIFFICULTY_KEY = 'prf.difficulty';
 const BPM_KEY = 'prf.bpm';
 const SFX_KEY = 'prf.sfx';
-// 深夜モード：足音の出る動き（ジャンプ・連続ジャンプ・もも上げ）を出さない
+// 深夜モード：足音の出る動き（ジャンプ・連続ジャンプ）を出さない
 const NIGHT_KEY = 'prf.night';
 const OFFSET_KEY = 'prf.offset';
 
@@ -714,7 +714,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         for (const hit of session.takeHits()) {
           hitSound.play(hit);
           if (hit.feverStart) burst = { text: `FEVER ×${cfg.fever.multiplier}`, at: songNow };
-          else if (hit.grade !== 'miss' && hit.kind !== 'step' && isMilestone(hit.combo)) burst = { text: `${hit.combo} COMBO!`, at: songNow };
+          else if (hit.grade !== 'miss' && isMilestone(hit.combo)) burst = { text: `${hit.combo} COMBO!`, at: songNow };
         }
 
         const beats = scene.track.analysis.beats;
@@ -736,9 +736,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
         const visible = session.visibleNotes(songNow);
         renderer.drawNotes(calib.targets, origin, visible);
         renderer.drawJumpNotes(calib.targets, origin, visible);
-        const dash = session.visibleDash(songNow);
-        if (dash) renderer.drawDash(calib.targets, origin, dash, songNow);
-        hud.classList.toggle('dash', dash?.active === true);
+        renderer.drawKickNotes(calib.targets, origin, visible);
         renderer.drawEffects(
           calib.targets,
           session.effects.map((e) => ({ target: e.target, grade: e.grade, age: songNow - e.at, id: e.id })),
@@ -811,7 +809,7 @@ function run(initialTracker: PoseTracker | null, player: TrackPlayer): void {
   const fakeFrame = (now: number): PoseFrame => {
     if (scene.name === 'playing') {
       const t = player.songTimeAt(now) - cfg.judgeOffsetMs / 1000;
-      return { joints: poseForNotes(scene.chart.notes, scene.calib.targets, t, 0.12, (i) => i % 7 === 6, noteOrigin(scene.calib.body), scene.chart.dashes), timeMs: now };
+      return { joints: poseForNotes(scene.chart.notes, scene.calib.targets, t, 0.12, (i) => i % 7 === 6, noteOrigin(scene.calib.body)), timeMs: now };
     }
     const frame = fakePose(now);
     // 手をかざす操作の確認用：9秒周期のはじめに、左手を「難しさ」、続けて右手を「次の曲」へかざす

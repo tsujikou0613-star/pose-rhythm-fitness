@@ -33,8 +33,9 @@ export type TargetKind = 'hand' | 'foot';
  * そのターゲットを取るための動き。譜面を作るときの安全制約に使う。
  *  reach: 腕を伸ばす / squat: しゃがんで手を下げる / step: 横へ踏み出す / raise: 横へ蹴り上げる
  *  jump: その場で跳ぶ（位置ではなく、両足が床から浮いたかで判定する特別なターゲット）
+ *  kick: 腰の高さまで足を上げて蹴る（横長の帯に足首が入ったかで判定する特別なターゲット。向きは問わない）
  */
-export type TargetMove = 'reach' | 'squat' | 'step' | 'raise' | 'jump';
+export type TargetMove = 'reach' | 'squat' | 'step' | 'raise' | 'jump' | 'kick';
 
 export interface Target {
   id: number;
@@ -52,6 +53,14 @@ export interface Target {
    * jump では意味が違い、「両足首が床からこの高さ以上浮いたらジャンプ」とみなす高さ
    */
   footRadius: number;
+  /**
+   * 円ではなく長方形で判定するターゲット（蹴り）の、幅と高さの半分（映像の高さ = 1）。
+   * 足首がこの中に入るか、通り抜ければ取れる
+   */
+  rect?: { halfW: number; halfH: number };
+  /** このターゲットだけの許容幅（±秒）。なければ全体の設定を使う */
+  windowSec?: number;
+  perfectSec?: number;
 }
 
 function dist(a: Joint, b: Joint, aspect: number): number {
@@ -117,6 +126,7 @@ export const TARGET_TABLE: readonly { move: TargetMove; side: Target['side'] }[]
   { move: 'step', side: 'left' },
   { move: 'squat', side: 'center' },
   { move: 'jump', side: 'center' },
+  { move: 'kick', side: 'center' },
 ];
 
 /** ノーツが流れ出す中心（胴体の中心）。正規化座標 */
@@ -227,6 +237,22 @@ export function layoutTargets(body: BodyMeasure, aspect: number, cfg: AppConfig[
     footRadius: body.legLength * cfg.jumpRise,
   });
 
+  // 蹴る：腰の高さの横長の帯。体の正面も含むので、どちらの足でどの向きに蹴ってもよい
+  const kickHalfH = (body.legLength * (cfg.kickHigh - cfg.kickLow)) / 2;
+  targets.push({
+    id: targets.length,
+    kind: 'foot',
+    move: 'kick',
+    side: 'center',
+    x: body.hipCenter.x,
+    y: body.ankleY - (body.legLength * (cfg.kickHigh + cfg.kickLow)) / 2,
+    handRadius: 0,
+    footRadius: kickHalfH,
+    rect: { halfW: body.legLength * cfg.kickHalfWidth, halfH: kickHalfH },
+    windowSec: cfg.kickWindowSec,
+    perfectSec: cfg.kickPerfectSec,
+  });
+
   return targets;
 }
 
@@ -268,7 +294,7 @@ export function targetsOverflow(
 ): { left: boolean; right: boolean; top: boolean; bottom: boolean; any: boolean } {
   const o = { left: false, right: false, top: false, bottom: false, any: false };
   for (const t of targets) {
-    if (t.move === 'jump') continue;
+    if (t.move === 'jump' || t.move === 'kick') continue;
     const rx = t.handRadius / aspect;
     if (t.x - rx < margin) o.left = true;
     if (t.x + rx > 1 - margin) o.right = true;

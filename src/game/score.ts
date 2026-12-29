@@ -56,15 +56,6 @@ export class ScoreKeeper {
     return points;
   }
 
-  /** ダッシュ区間の1歩。点が入り、コンボが伸びる（ノーツの数には数えない） */
-  step(points: number, multiplier = 1): number {
-    this.combo++;
-    this.maxCombo = Math.max(this.maxCombo, this.combo);
-    const gained = Math.round(points * multiplier);
-    this.score += gained;
-    return gained;
-  }
-
   summary(): ScoreSummary {
     const { perfect, good, miss } = this.counts;
     const hits = perfect + good;

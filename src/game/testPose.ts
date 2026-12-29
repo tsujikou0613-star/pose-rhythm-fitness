@@ -1,5 +1,5 @@
 import { slidePoint, type Target, type Vec } from './body';
-import type { Dash, Note } from './chart';
+import type { Note } from './chart';
 import { LANDMARK_COUNT, LM, type Joint } from '../pose/landmarks';
 
 // テスト用の合成ポーズ。腕を下ろして正面を向いて立っている人を作る。
@@ -66,21 +66,8 @@ export function poseForNotes(
   skip: (index: number) => boolean = () => false,
   /** スワイプの道筋を決める中心。渡さなければ、始点と終点をまっすぐ結ぶ */
   origin?: Vec,
-  /** ダッシュ区間。そのあいだは、1秒に stepsPerSec 歩の速さで足踏みする */
-  dashes: readonly Dash[] = [],
-  stepsPerSec = 4,
 ): Joint[] {
   const joints = makePose();
-  const jumpTarget = targets.find((tg) => tg.move === 'jump');
-  for (const d of dashes) {
-    if (!jumpTarget || t < d.time || t > d.time + d.sec) continue;
-    // 左右交互に、1歩の前半だけ足首を上げる
-    const phase = (t - d.time) * stepsPerSec;
-    if (phase % 1 < 0.5) {
-      const ankle = Math.floor(phase) % 2 === 0 ? LM.LEFT_ANKLE : LM.RIGHT_ANKLE;
-      joints[ankle] = { ...joints[ankle]!, y: joints[ankle]!.y - jumpTarget.footRadius * 2 };
-    }
-  }
   notes.forEach((n, i) => {
     if (skip(i)) return;
     const tg = targets[n.target];

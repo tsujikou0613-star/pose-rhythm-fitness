@@ -126,6 +126,15 @@ export interface AppConfig {
     footRaiseReach: number;
     /** 両足首が床からこの高さ（脚の長さ×この値）以上浮いたら、ジャンプとみなす */
     jumpRise: number;
+    /**
+     * 蹴りの帯。床からの高さ（脚の長さ×kickLow 〜 kickHigh）と、体の中心からの幅の半分（脚の長さ×kickHalfWidth）。
+     * 蹴りは足を止めておけないので、帯を広く、許容幅（±秒）もふつうのノーツより長くする
+     */
+    kickLow: number;
+    kickHigh: number;
+    kickHalfWidth: number;
+    kickWindowSec: number;
+    kickPerfectSec: number;
     /** 判定円の半径（肩幅×この値）。足は手より大きくする */
     handRadius: number;
     footRadius: number;
@@ -133,17 +142,6 @@ export interface AppConfig {
   judge: JudgeConfig;
   score: ScoreConfig;
   fever: FeverConfig;
-  /** ダッシュ区間（その場の足踏み） */
-  dash: {
-    /** 足首が床からこの高さ（脚の長さ×この値）以上浮いたら、1歩と数える */
-    stepRise: number;
-    /** 1秒あたりこの歩数で PERFECT（区間の長さ×この値が目標の歩数）。その半分で GOOD */
-    stepsPerSec: number;
-    /** 1歩の点数。目標の歩数までしか入らない */
-    stepPoints: number;
-    /** 1歩でたまるフィーバーのゲージ（PERFECT を 1 として） */
-    feverGain: number;
-  };
   /** 手をかざして押すボタン（離れたままの操作） */
   menu: {
     holdMs: number;
@@ -264,6 +262,11 @@ export function loadConfig(search: string): AppConfig {
       footRaiseDeg: 55,
       footRaiseReach: 0.95,
       jumpRise: 0.06,
+      kickLow: 0.55,
+      kickHigh: 1.25,
+      kickHalfWidth: 1.0,
+      kickWindowSec: 0.4,
+      kickPerfectSec: 0.2,
       handRadius: 0.4,
       footRadius: 0.65,
     },
@@ -278,12 +281,6 @@ export function loadConfig(search: string): AppConfig {
       goodPoints: 50,
       comboForMaxBonus: 40,
       maxComboBonus: 2,
-    },
-    dash: {
-      stepRise: 0.04,
-      stepsPerSec: 2.5,
-      stepPoints: 30,
-      feverGain: 0.25,
     },
     fever: {
       hitsToFill: 20,
@@ -318,8 +315,8 @@ export function loadConfig(search: string): AppConfig {
         squatAfterFootSec: 0.7,
         reachAfterSquatSec: 0.45,
         minGapSec: 0.26,
-        dashGapSec: 0.7,
-        dashRepeatSec: 16,
+        kickGapSec: 0.7,
+        kickLowerSec: 0.9,
       },
     },
     bpm: 120,

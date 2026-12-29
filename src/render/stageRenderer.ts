@@ -44,6 +44,9 @@ function makeGlowSprite(color: string, size = 128): HTMLCanvasElement {
  * 体は別レイヤーに不透明で描いてからまとめて半透明で合成する
  * （パーツの重なりが濃くならないようにするため）。
  */
+/** 蹴りのノーツの色（足のターゲットや判定の色と見分けられる橙赤） */
+const KICK_COLOR = '#ff7a3c';
+
 export class StageRenderer {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly body: HTMLCanvasElement;
@@ -284,7 +287,7 @@ export class StageRenderer {
   drawTargets(targets: readonly Target[], alpha = 1): void {
     const { ctx, cfg, viewport: vp } = this;
     for (const t of targets) {
-      if (t.move === 'jump') continue; // 跳ぶノーツは位置で取らないので、円は描かない
+      if (t.move === 'jump' || t.move === 'kick') continue; // 跳ぶ・蹴るは円で取らないので、描かない
       const p = toScreen(vp, t.x, t.y, cfg.render.mirror);
       const isFoot = t.kind === 'foot';
       const color = isFoot ? cfg.render.footGlowColor : cfg.render.handGlowColor;
@@ -328,7 +331,7 @@ export class StageRenderer {
     const dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
     for (const n of notes) {
       const t = targets[n.target];
-      if (!t || n.progress < 0 || t.move === 'jump') continue;
+      if (!t || n.progress < 0 || t.move === 'jump' || t.move === 'kick') continue;
       const p = toScreen(vp, t.x, t.y, cfg.render.mirror);
       const isFoot = t.kind === 'foot';
       const color = isFoot ? cfg.render.footGlowColor : cfg.render.handGlowColor;
@@ -520,7 +523,8 @@ export class StageRenderer {
       const t = targets[e.target];
       if (!t || e.age < 0 || e.age > EFFECT_SEC) continue;
       const p = toScreen(vp, t.x, t.y, cfg.render.mirror);
-      const jump = t.move === 'jump';
+      const kick = t.move === 'kick';
+      const jump = t.move === 'jump' || kick;
       const r = jump ? this.unit * 0.45 : (t.kind === 'foot' ? t.footRadius : t.handRadius) * vp.h;
       const k = e.age / EFFECT_SEC;
       // 最初に勢いよく広がり、だんだん止まる
@@ -546,7 +550,7 @@ export class StageRenderer {
 
         // 跳ぶノーツは、床の線が左右へ走る
         if (jump) {
-          const w = this.unit * (1 + 3 * out);
+          const w = kick && t.rect ? t.rect.halfW * vp.h * (0.4 + 0.6 * out) : this.unit * (1 + 3 * out);
           for (const [width, a] of [
             [14, 0.3],
             [4, 1],
@@ -608,133 +612,63 @@ export class StageRenderer {
   }
 
   /**
-   * もも上げの区間を描く。足の下を流れていく、じゅうたんのような面で表す。
-   * 面は体の中心から足元へ向かって広がりながら流れ、先頭が床の線に着いたら開始。
-   * そのあと面のうしろの端が通りすぎるまで、足の下を流れ続ける。そのあいだ、ももを上げて足踏みする。
-   * head と tail は面の先頭とうしろの端の位置（0 で体の中心、1 で床の線）。
+   * 蹴りのノーツを描く。腰の高さに横長の帯（判定の範囲）が現れ、体の中心から同じ形の枠が広がってくる。
+   * 枠が帯に重なる瞬間に、足を腰の高さまで上げて蹴る。帯はノーツが来るときだけ出る。
    */
-  drawDash(
+  drawKickNotes(
     targets: readonly Target[],
     origin: { x: number; y: number },
-    dash: { head: number; tail: number; active: boolean; steps: number; goal: number; sinceStep: number },
-    timeSec: number,
+    notes: readonly { target: number; progress: number }[],
   ): void {
-    const jumpTarget = targets.find((t) => t.move === 'jump');
-    if (!jumpTarget) return;
     const { ctx, cfg, viewport: vp } = this;
-    const color = '#ff9d3c';
+    const color = KICK_COLOR;
     const dpr = this.canvas.width / Math.max(1, this.canvas.clientWidth);
     const o = toScreen(vp, origin.x, origin.y, cfg.render.mirror);
-    const floor = toScreen(vp, jumpTarget.x, jumpTarget.y, cfg.render.mirror);
-    let half = this.unit;
-    for (const t of targets) {
-      if (t.move !== 'step') continue;
-      const p = toScreen(vp, t.x, t.y, cfg.render.mirror);
-      half = Math.max(half, Math.abs(p.x - o.x) + t.footRadius * vp.h);
-    }
-    // 面は床の線を少し通りすぎたところ（足の下）で消える
-    const END = 1.3;
-    const yAt = (k: number) => o.y + (floor.y - o.y) * k;
-    const wAt = (k: number) => half * (0.25 + 0.75 * k);
-    const hit = Math.max(0, 1 - dash.sinceStep / 0.18);
-    const from = Math.max(0, dash.tail);
-    const to = Math.min(END, dash.head);
-
-    ctx.globalCompositeOperation = 'lighter';
-    ctx.lineCap = 'round';
-    // 床の線（ここが足の位置）
-    ctx.strokeStyle = color;
-    for (const [width, a] of [
-      [10, 0.2],
-      [3, 0.8],
-    ] as const) {
-      ctx.globalAlpha = a;
-      ctx.lineWidth = width * dpr;
-      ctx.beginPath();
-      ctx.moveTo(floor.x - half, floor.y);
-      ctx.lineTo(floor.x + half, floor.y);
-      ctx.stroke();
-    }
-
-    if (to > from) {
-      // 面：手前（下）ほど明るい。1歩ごとに全体が光る
-      const grad = ctx.createLinearGradient(0, yAt(from), 0, yAt(to));
-      grad.addColorStop(0, 'rgba(255,157,60,0.10)');
-      grad.addColorStop(1, 'rgba(255,157,60,0.42)');
-      ctx.globalAlpha = 0.75 + 0.25 * hit;
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.moveTo(floor.x - wAt(from), yAt(from));
-      ctx.lineTo(floor.x + wAt(from), yAt(from));
-      ctx.lineTo(floor.x + wAt(to), yAt(to));
-      ctx.lineTo(floor.x - wAt(to), yAt(to));
-      ctx.closePath();
-      ctx.fill();
-
-      // 面の上のしま模様：面と一緒に流れる
-      const gap = 0.11;
-      ctx.strokeStyle = '#ffd9a8';
-      ctx.lineWidth = 3 * dpr;
-      for (let k = dash.head - gap; k > from; k -= gap) {
-        if (k >= to) continue;
-        ctx.globalAlpha = 0.25 + 0.35 * Math.min(1, k) + 0.3 * hit;
-        ctx.beginPath();
-        ctx.moveTo(floor.x - wAt(k) * 0.92, yAt(k));
-        ctx.lineTo(floor.x + wAt(k) * 0.92, yAt(k));
-        ctx.stroke();
-      }
-
-      // 面の両わきと、先頭・うしろの端
-      ctx.strokeStyle = color;
-      ctx.globalAlpha = 0.9;
-      ctx.lineWidth = 3 * dpr;
-      for (const side of [-1, 1]) {
-        ctx.beginPath();
-        ctx.moveTo(floor.x + side * wAt(from), yAt(from));
-        ctx.lineTo(floor.x + side * wAt(to), yAt(to));
-        ctx.stroke();
-      }
-      for (const k of [dash.head, dash.tail]) {
-        if (k < 0 || k > END) continue;
-        ctx.strokeStyle = '#ffffff';
-        ctx.globalAlpha = 0.95;
-        ctx.lineWidth = 5 * dpr;
-        ctx.beginPath();
-        ctx.moveTo(floor.x - wAt(k), yAt(k));
-        ctx.lineTo(floor.x + wAt(k), yAt(k));
-        ctx.stroke();
-      }
-    }
-
-    const label = (text: string, y: number, size: number, fill: string) => {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.lineJoin = 'round';
+    for (const n of notes) {
+      const t = targets[n.target];
+      if (!t || t.move !== 'kick' || !t.rect || n.progress < 0) continue;
+      const c = toScreen(vp, t.x, t.y, cfg.render.mirror);
+      const hw = t.rect.halfW * vp.h;
+      const hh = t.rect.halfH * vp.h;
+      const k = Math.min(n.progress, 1);
+      const fade = n.progress <= 1 ? 1 : Math.max(0, 1 - (n.progress - 1) * 3);
+      const box = (x: number, y: number, w: number, h: number, width: number, alpha: number, stroke: string) => {
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.globalAlpha = alpha * fade;
+        ctx.strokeStyle = stroke;
+        ctx.lineWidth = width;
+        ctx.strokeRect(x - w, y - h, w * 2, h * 2);
+      };
+      // 帯（ここまで足を上げる）。近づくほど明るく
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = (0.05 + 0.13 * k) * fade;
+      ctx.fillStyle = color;
+      ctx.fillRect(c.x - hw, c.y - hh, hw * 2, hh * 2);
+      box(c.x, c.y, hw, hh, 8 * dpr, 0.1 + 0.15 * k, color);
+      box(c.x, c.y, hw, hh, 2.5 * dpr, 0.35 + 0.65 * k, color);
+      // 近づいてくる枠。到達時に帯とぴったり重なる
+      const s = 0.2 + 0.8 * k;
+      const x = o.x + (c.x - o.x) * k;
+      const y = o.y + (c.y - o.y) * k;
+      box(x, y, hw * s, hh * s, 12 * dpr, 0.3, color);
+      box(x, y, hw * s, hh * s, 4 * dpr, 0.95, '#ffffff');
+      // 文字
+      const size = Math.max(14, this.unit * 0.42);
       ctx.globalCompositeOperation = 'source-over';
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = fade;
       ctx.font = `800 ${size}px system-ui, sans-serif`;
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
       ctx.lineWidth = size * 0.18;
       ctx.strokeStyle = '#05060d';
-      ctx.strokeText(text, floor.x, y);
-      ctx.fillStyle = fill;
-      ctx.fillText(text, floor.x, y);
-    };
-    if (!dash.active) {
-      // 予告：面の先頭に文字を添える
-      const size = Math.max(14, this.unit * 0.42);
-      label('もも上げ', yAt(Math.max(0, Math.min(1, dash.head))) - size * 0.8, size, color);
-    } else {
-      // 区間中：歩数を大きく出す。文字は小さく弾ませる
-      const done = dash.steps >= dash.goal;
-      const big = Math.min(this.canvas.width, this.canvas.height) * 0.13 * (1 + 0.25 * hit);
-      const y = this.canvas.height * 0.24;
-      const bounce = Math.sin(timeSec * 12) * big * 0.02;
-      label('もも上げ！', y - big * 0.85 + bounce, big * 0.4, color);
-      label(`${dash.steps}`, y, big, done ? PERFECT_COLOR : '#ffffff');
-      label(done ? 'OK!' : `目標 ${dash.goal}`, y + big * 0.75, big * 0.32, done ? PERFECT_COLOR : '#ffffffcc');
+      ctx.strokeText('KICK', c.x, c.y - hh - size * 0.7);
+      ctx.fillStyle = color;
+      ctx.fillText('KICK', c.x, c.y - hh - size * 0.7);
     }
     ctx.globalCompositeOperation = 'source-over';
     ctx.globalAlpha = 1;
-    ctx.lineCap = 'butt';
+    ctx.lineJoin = 'miter';
   }
 
   /**

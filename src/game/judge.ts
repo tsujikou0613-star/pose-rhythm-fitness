@@ -92,6 +92,45 @@ export function closestTimeInside(
   return Math.min(hi, Math.max(lo, target));
 }
 
+/**
+ * 円のかわりに、中心 center・幅と高さの半分が halfW, halfH の長方形で同じことを調べる。
+ */
+export function closestTimeInsideRect(
+  t0: number,
+  p0: { x: number; y: number },
+  t1: number,
+  p1: { x: number; y: number },
+  center: { x: number; y: number },
+  halfW: number,
+  halfH: number,
+  from: number,
+  to: number,
+  target: number,
+): number | null {
+  const dt = t1 - t0;
+  // 線分上の位置 s（0〜1）のうち、長方形の中にいる範囲を、縦と横それぞれで求めて重ねる
+  let s0 = 0;
+  let s1 = 1;
+  for (const [p, d, c, h] of [
+    [p0.x, p1.x - p0.x, center.x, halfW],
+    [p0.y, p1.y - p0.y, center.y, halfH],
+  ] as const) {
+    if (Math.abs(d) < 1e-9 || dt <= 0) {
+      if (Math.abs(p - c) > h) return null;
+      continue;
+    }
+    const a = (c - h - p) / d;
+    const b = (c + h - p) / d;
+    s0 = Math.max(s0, Math.min(a, b));
+    s1 = Math.min(s1, Math.max(a, b));
+    if (s0 > s1) return null;
+  }
+  const lo = Math.max(dt > 0 ? t0 + s0 * dt : t0, from);
+  const hi = Math.min(dt > 0 ? t0 + s1 * dt : t1, to);
+  if (lo > hi) return null;
+  return Math.min(hi, Math.max(lo, target));
+}
+
 export class Judge {
   /** ノーツごとの結果。まだ決まっていなければ null */
   readonly grades: (Grade | null)[];
@@ -109,12 +148,22 @@ export class Judge {
     private readonly cfg: JudgeConfig,
   ) {
     this.grades = notes.map(() => null);
+    const windows = notes.map((n) => this.windowOf(n));
+    this.maxWindow = Math.max(cfg.windowSec, ...windows);
+    this.minWindow = Math.min(cfg.windowSec, ...windows);
+  }
+
+  /** ノーツごとの許容幅。ターゲットが自分の値を持っていれば、それを使う */
+  private readonly maxWindow: number;
+  private readonly minWindow: number;
+  private windowOf(note: Note): number {
+    return this.targets[note.target]?.windowSec ?? this.cfg.windowSec;
   }
 
   /** 新しい姿勢を1つ与える。それによってヒットしたノーツを返す */
   feed(sample: JudgeSample): JudgeEvent[] {
     const events: JudgeEvent[] = [];
-    const { windowSec, minVisibility, maxSegmentSec } = this.cfg;
+    const { minVisibility, maxSegmentSec } = this.cfg;
     const prev =
       this.prev && sample.time - this.prev.time <= maxSegmentSec && sample.time > this.prev.time
         ? this.prev
@@ -123,8 +172,10 @@ export class Judge {
 
     for (let i = this.cursor; i < this.notes.length; i++) {
       const note = this.notes[i]!;
-      if (note.time - windowSec > sample.time) break; // これ以降のノーツはまだ先
+      if (note.time - this.maxWindow > sample.time) break; // これ以降のノーツはまだ先
       if (this.grades[i] !== null) continue;
+      const windowSec = this.windowOf(note);
+      if (note.time - windowSec > sample.time) continue;
       if (note.time + windowSec < segStart) continue; // もう間に合わない（miss は advance が付ける）
       const target = this.targets[note.target];
       if (!target) continue;
@@ -135,22 +186,17 @@ export class Judge {
         if (limb.v < minVisibility) return;
         const r = limb.kind === 'foot' ? target.footRadius : target.handRadius;
         if (r <= 0) return; // この手足では取れないターゲット
+        const rect = target.rect;
         const p1 = { x: limb.x * this.aspect, y: limb.y };
         const before = prev?.limbs[k];
         const usePrev = prev && before && before.v >= minVisibility;
         const t0 = usePrev ? prev.time : sample.time;
         const p0 = usePrev ? { x: before.x * this.aspect, y: before.y } : p1;
-        const t = closestTimeInside(
-          t0,
-          p0,
-          sample.time,
-          p1,
-          center,
-          r,
-          note.time - windowSec,
-          note.time + windowSec,
-          note.time,
-        );
+        const from = note.time - windowSec;
+        const to = note.time + windowSec;
+        const t = rect
+          ? closestTimeInsideRect(t0, p0, sample.time, p1, center, rect.halfW, rect.halfH, from, to, note.time)
+          : closestTimeInside(t0, p0, sample.time, p1, center, r, from, to, note.time);
         if (t !== null && (best === null || Math.abs(t - note.time) < Math.abs(best - note.time))) best = t;
       });
 
@@ -178,8 +224,9 @@ export class Judge {
     const events: JudgeEvent[] = [];
     for (let i = this.cursor; i < this.notes.length; i++) {
       const note = this.notes[i]!;
-      if (note.time + this.cfg.windowSec >= judgedUntil) break;
+      if (note.time + this.minWindow >= judgedUntil) break;
       if (this.grades[i] !== null) continue;
+      if (note.time + this.windowOf(note) >= judgedUntil) continue; // 許容幅の長いノーツは、まだ間に合う
       const cand = this.candidates.get(i);
       if (cand !== undefined) {
         events.push(this.settle(i, cand));
@@ -196,7 +243,8 @@ export class Judge {
   private settle(i: number, hitTime: number): JudgeEvent {
     const note = this.notes[i]!;
     const errorSec = hitTime - note.time;
-    const grade: Grade = Math.abs(errorSec) <= this.cfg.perfectSec ? 'perfect' : 'good';
+    const perfectSec = this.targets[note.target]?.perfectSec ?? this.cfg.perfectSec;
+    const grade: Grade = Math.abs(errorSec) <= perfectSec ? 'perfect' : 'good';
     this.grades[i] = grade;
     this.candidates.delete(i);
     return { noteIndex: i, note, grade, errorSec };
